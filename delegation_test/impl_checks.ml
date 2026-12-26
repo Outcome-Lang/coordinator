@@ -55,7 +55,9 @@ let differential () =
     "the differential run exercised too little"
 
 (* The spec re-scans its lists per request; the implementation should not slow
-   down as history grows. Compare the first and last batch of a long run. *)
+   down as history grows. Compare the first and last batches of a long run:
+   the quickest of three each, since a busy machine makes any one of them slow
+   (a cost that grew with history would be some ten times as high at the end). *)
 let scaling () =
   let impl = ref (impl_init (genesis 1_000_000_000 1_000_000_000)) in
   let batch = 2000 and batches = 12 in
@@ -74,8 +76,9 @@ let scaling () =
     done;
     times.(b) <- Sys.time () -. started
   done;
-  let first = times.(0) and last = times.(batches - 1) in
-  Printf.printf "impl: %d requests per batch, first batch %.3fs, last batch %.3fs\n"
+  let quickest from = Array.fold_left Float.min infinity (Array.sub times from 3) in
+  let first = quickest 0 and last = quickest (batches - 3) in
+  Printf.printf "impl: %d requests per batch, first batches %.3fs, last batches %.3fs\n"
     (2 * batch) first last;
   require (last < 3. *. Float.max first 0.01)
     "per-request cost grows with history"
