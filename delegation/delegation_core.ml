@@ -782,6 +782,13 @@ let rec rev = function
 | [] -> []
 | x :: l' -> app (rev l') (x :: [])
 
+(** val rev_append : 'a1 list -> 'a1 list -> 'a1 list **)
+
+let rec rev_append l0 l' =
+  match l0 with
+  | [] -> l'
+  | a :: l1 -> rev_append l1 (a :: l')
+
 (** val list_eq_dec : ('a1 -> 'a1 -> bool) -> 'a1 list -> 'a1 list -> bool **)
 
 let rec list_eq_dec eq_dec0 l0 l' =
@@ -3580,6 +3587,78 @@ let dec_bound =
     (Big_int_Z.mult_int_big_int 2
     Big_int_Z.unit_big_int)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
 
+(** val big_fuel : nat **)
+
+let big_fuel =
+  mul (S (S (S (S (S (S (S (S O)))))))) (S (S (S (S (S (S (S (S O))))))))
+
+(** val halve_go :
+    Big_int_Z.big_int -> Big_int_Z.big_int list -> Big_int_Z.big_int list ->
+    Big_int_Z.big_int list **)
+
+let rec halve_go b l0 acc =
+  match l0 with
+  | [] -> acc
+  | y :: r ->
+    let qr = Z.div_eucl y b in halve_go b r ((snd qr) :: ((fst qr) :: acc))
+
+(** val big_digits :
+    nat -> Big_int_Z.big_int -> Big_int_Z.big_int -> Big_int_Z.big_int list
+    option **)
+
+let rec big_digits fuel b n0 =
+  if Z.ltb n0 b
+  then Some (n0 :: [])
+  else (match fuel with
+        | O -> None
+        | S f ->
+          (match big_digits f (Z.mul b b) n0 with
+           | Some l0 ->
+             (match l0 with
+              | [] -> None
+              | y :: r ->
+                Some
+                  (rev_append
+                    (halve_go b r
+                      (if Z.ltb y b
+                       then y :: []
+                       else let qr = Z.div_eucl y b in
+                            (snd qr) :: ((fst qr) :: [])))
+                    []))
+           | None -> None))
+
+(** val pair_go :
+    Big_int_Z.big_int -> Big_int_Z.big_int list -> Big_int_Z.big_int list ->
+    Big_int_Z.big_int list **)
+
+let rec pair_go b l0 acc =
+  match l0 with
+  | [] -> acc
+  | x :: l1 ->
+    (match l1 with
+     | [] -> x :: acc
+     | y :: r -> pair_go b r ((Z.add x (Z.mul b y)) :: acc))
+
+(** val big_value_ref :
+    Big_int_Z.big_int -> Big_int_Z.big_int list -> Big_int_Z.big_int **)
+
+let rec big_value_ref b = function
+| [] -> Big_int_Z.zero_big_int
+| d :: r -> Z.add d (Z.mul b (big_value_ref b r))
+
+(** val big_value :
+    nat -> Big_int_Z.big_int -> Big_int_Z.big_int list -> Big_int_Z.big_int **)
+
+let rec big_value fuel b l0 = match l0 with
+| [] -> Big_int_Z.zero_big_int
+| x :: l1 ->
+  (match l1 with
+   | [] -> x
+   | _ :: _ ->
+     (match fuel with
+      | O -> big_value_ref b l0
+      | S f -> big_value f (Z.mul b b) (rev_append (pair_go b l0 []) [])))
+
 (** val show_pos : Big_int_Z.big_int -> string **)
 
 let show_pos p =
@@ -3589,7 +3668,13 @@ let show_pos p =
       String.init (Array.length a) (fun i -> a.(i)))
          (dec_digits (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
            O))))))))))))))))))) p [])
-  else digits_str (pos_digits p)
+  else (match big_digits big_fuel z_ten p with
+        | Some ds ->
+          (fun l ->
+      let a = Array.of_list l in
+      String.init (Array.length a) (fun i -> a.(i)))
+            (map digit_char_z ds)
+        | None -> digits_str (pos_digits p))
 
 (** val show_int : Big_int_Z.big_int -> string **)
 
@@ -3605,6 +3690,11 @@ let show_int z0 =
 
     ('-', (show_pos p)))
     z0
+
+(** val short_digits : nat **)
+
+let short_digits =
+  mul (S (S (S (S (S O))))) (S (S (S (S (S (S (S (S O))))))))
 
 (** val ceq : char -> char -> bool **)
 
@@ -3695,9 +3785,9 @@ let rec take_digits l0 = match l0 with
    | Some d -> let (ds, rest) = take_digits r in ((d :: ds), rest)
    | None -> ([], l0))
 
-(** val big_val : nat list -> Big_int_Z.big_int **)
+(** val big_val_ref : nat list -> Big_int_Z.big_int **)
 
-let big_val bs =
+let big_val_ref bs =
   fold_left (fun a d ->
     Z.add
       (Z.mul (Big_int_Z.mult_int_big_int 2
@@ -3705,6 +3795,15 @@ let big_val bs =
         (Big_int_Z.mult_int_big_int 2 Big_int_Z.unit_big_int))) a)
       (Z.of_nat d))
     bs Big_int_Z.zero_big_int
+
+(** val big_val : nat list -> Big_int_Z.big_int **)
+
+let big_val bs =
+  match skipn short_digits bs with
+  | [] -> big_val_ref bs
+  | _ :: _ ->
+    big_value big_fuel z_ten
+      (fold_left (fun acc d -> (Z.of_nat d) :: acc) bs [])
 
 (** val canon_bs : nat list -> bool **)
 
@@ -3738,6 +3837,23 @@ let dec_int l0 = match l0 with
         | None -> None)
   else dec_nat l0
 
+(** val dec_len : char list -> (nat * char list) option **)
+
+let dec_len l0 =
+  let (bs, after) = take_digits l0 in
+  (match after with
+   | [] -> None
+   | c :: rest ->
+     if (&&) (ceq c ':') (canon_bs bs)
+     then let m = length rest in
+          if Nat.leb (length bs) (S m)
+          then let n0 = big_val bs in
+               if Z.leb n0 (Z.of_nat m)
+               then Some ((Z.to_nat n0), rest)
+               else None
+          else None
+     else None)
+
 (** val dec_val : ty -> char list -> (value * char list) option **)
 
 let dec_val t0 l0 =
@@ -3754,23 +3870,15 @@ let dec_val t0 l0 =
      | Some p -> let (z0, rest) = p in Some ((VInt z0), rest)
      | None -> None)
   | TStr ->
-    (match dec_nat l0 with
+    (match dec_len l0 with
      | Some p ->
-       let (n0, l1) = p in
-       (match l1 with
-        | [] -> None
-        | c :: rest ->
-          if ceq c ':'
-          then let k = Z.to_nat n0 in
-               if Nat.leb k (length rest)
-               then Some ((VStr
-                      ((fun l ->
+       let (k, rest) = p in
+       Some ((VStr
+       ((fun l ->
       let a = Array.of_list l in
       String.init (Array.length a) (fun i -> a.(i)))
-                        (firstn k rest))),
-                      (skipn k rest))
-               else None
-          else None)
+         (firstn k rest))),
+       (skipn k rest))
      | None -> None)
   | _ -> None
 

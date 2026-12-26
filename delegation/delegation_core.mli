@@ -170,6 +170,8 @@ val skipn : nat -> 'a1 list -> 'a1 list
 
 val rev : 'a1 list -> 'a1 list
 
+val rev_append : 'a1 list -> 'a1 list -> 'a1 list
+
 val list_eq_dec : ('a1 -> 'a1 -> bool) -> 'a1 list -> 'a1 list -> bool
 
 val flat_map : ('a1 -> 'a2 list) -> 'a1 list -> 'a2 list
@@ -2402,9 +2404,31 @@ val dec_digits : nat -> Big_int_Z.big_int -> char list -> char list
 
 val dec_bound : Big_int_Z.big_int
 
+val big_fuel : nat
+
+val halve_go :
+  Big_int_Z.big_int -> Big_int_Z.big_int list -> Big_int_Z.big_int list ->
+  Big_int_Z.big_int list
+
+val big_digits :
+  nat -> Big_int_Z.big_int -> Big_int_Z.big_int -> Big_int_Z.big_int list
+  option
+
+val pair_go :
+  Big_int_Z.big_int -> Big_int_Z.big_int list -> Big_int_Z.big_int list ->
+  Big_int_Z.big_int list
+
+val big_value_ref :
+  Big_int_Z.big_int -> Big_int_Z.big_int list -> Big_int_Z.big_int
+
+val big_value :
+  nat -> Big_int_Z.big_int -> Big_int_Z.big_int list -> Big_int_Z.big_int
+
 val show_pos : Big_int_Z.big_int -> string
 
 val show_int : Big_int_Z.big_int -> string
+
+val short_digits : nat
 
 val ceq : char -> char -> bool
 
@@ -2424,6 +2448,8 @@ val digit_of : char -> nat option
 
 val take_digits : char list -> nat list * char list
 
+val big_val_ref : nat list -> Big_int_Z.big_int
+
 val big_val : nat list -> Big_int_Z.big_int
 
 val canon_bs : nat list -> bool
@@ -2431,6 +2457,8 @@ val canon_bs : nat list -> bool
 val dec_nat : char list -> (Big_int_Z.big_int * char list) option
 
 val dec_int : char list -> (Big_int_Z.big_int * char list) option
+
+val dec_len : char list -> (nat * char list) option
 
 val dec_val : ty -> char list -> (value * char list) option
 
