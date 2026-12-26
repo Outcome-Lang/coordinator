@@ -5,8 +5,8 @@ and proof boundary, see
 [docs/delegation-coordinator.md](../../docs/delegation-coordinator.md).
 
 Run from the repository root with installed `olcoord` and `ol` (or point to
-`runtime/_build/default/coordinator/olcoord.exe` and
-`runtime/_build/default/bin/ol.exe` when running from a source build):
+`_build/default/coordinator/olcoord.exe` and
+`_build/default/outcome-lang/runtime/bin/ol.exe` after `tools/build.sh`):
 
 ```sh
 python3 examples/delegation/demo.py "$(which olcoord)" "$(which ol)"
@@ -55,9 +55,9 @@ The implementation does not accept JWTs or take authority from `act` ancestry.
 Run the adversarial HTTP, restart and real-client checks together:
 
 ```sh
-python3 runtime/test/delegation_http_checks.py \
-  runtime/_build/default/coordinator/olcoord.exe \
-  runtime/_build/default/bin/ol.exe
+python3 tests/delegation_http_checks.py \
+  _build/default/coordinator/olcoord.exe \
+  _build/default/outcome-lang/runtime/bin/ol.exe
 ```
 
 The tests supplement the extracted Rocq proofs. This example has one durable

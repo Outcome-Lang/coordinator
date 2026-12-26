@@ -1,6 +1,6 @@
 # outcome-lang-coordinator
 
-Verified delegation & authority coordinator (`olcoord`), its Rocq mechanized proofs (`Delegation.v`, `Coordination.v`, `CoordinationImpl.v`, `DelegationJournal.v`, `DelegationProtocol.v`), extracted OCaml core (`delegation/`), and HTTP/SQLite coordinator service extracted from [`outcome-lang`](https://github.com/outcome-lang/outcome-lang) at commit `cc5247a`.
+Verified delegation & authority coordinator (`olcoord`), its Rocq mechanized proofs (`Delegation.v`, `Coordination.v`, `CoordinationImpl.v`, `DelegationJournal.v`, `DelegationProtocol.v`), extracted OCaml core (`delegation/`), and HTTP/SQLite coordinator service extracted from [`outcome-lang`](https://github.com/the-rooster/outcome-lang) at commit `cc5247a`.
 
 ## Layout
 
@@ -12,14 +12,23 @@ Verified delegation & authority coordinator (`olcoord`), its Rocq mechanized pro
 | `delegation_test/` | Unit tests for delegation grants, coordination, and implementation |
 | `coordinator/` | `olcoord` loopback HTTPS/HTTP + SQLite authority coordinator daemon |
 | `coordinator_test/` | Replay/journal integrity checks |
-| `tests/delegation_http_checks.py` | End-to-end HTTP integration tests against `olcoord` and `ol` |
+| `tests/delegation_http_checks.py` | End-to-end HTTP and HTTPS integration tests against `olcoord` and `ol` |
+| `tests/first_journal/` | A journal written by the first release, which must keep replaying (test values only) |
 | `examples/delegation/` | Multi-client delegated budget OL examples (`client_a.ol`, `client_b.ol`) |
-| `scripts/verify-delegation.sh` | Re-extraction, assumption audit, and integration test script |
+| `outcome-lang.pin`, `tools/` | The outcome-lang commit this is built against, and the scripts that fetch it and build |
+| `scripts/verify-delegation.sh` | Proofs, re-extraction, assumption audit, and integration test script |
 | `docs/delegation-coordinator.md` | Quickstart, API specification, and theorem map |
 
-## Status
+## Building
 
-Extracted cleanly from `outcome-lang@cc5247a`. `theories/DelegationProtocol.v` imports base types from `outcome-lang/theories` (`Types.v`, `Order.v`, `Crypto.v`, `Json.v`), and `coordinator/olcoord.ml` uses `Olc.Ol_tls`, `Olc.Ol_platform`, and `Olart.version` from `outcome-lang`.
+```sh
+tools/build.sh                       # olcoord and ol, against the pinned outcome-lang
+bash scripts/verify-delegation.sh    # proofs, extraction, assumption audit and every test
+```
+
+Both fetch the outcome-lang commit named in `outcome-lang.pin` to `./outcome-lang` (`OUTCOME_LANG=DIR` takes it from a clone in `DIR`; while outcome-lang is private, one of the two needs access to it). `theories/DelegationProtocol.v` is proved over its theories (`Types.v`, `Expr.v`, `Protocol.v`, `Json.v`, `Platform.v`), and `coordinator/olcoord.ml` uses its `Olc.Server`, `Olc.Storage`, `Olc.Ol_tls`, `Olc.Ol_platform` and `Olart.version`.
+
+Building needs OCaml 5 with dune, zarith, sqlite3 and digestif; the proofs need Rocq 9.0; the tests need Python 3 and openssl.
 
 ## License
 

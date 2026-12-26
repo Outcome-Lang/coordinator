@@ -20,7 +20,7 @@ to net reserve(request_id: str, audience = "coordinator", scope = "append",
   header "Authorization" = secret COORDINATOR_AUTH
   header "X-Outcome-Grant" = secret COORDINATOR_GRANT
   request_id from form.value[key = "request_id"]
-  when tick, request[path = "/"], request.method[path = "/"],
+  when reserve_data.ok, tick, request[path = "/"], request.method[path = "/"],
        request[path = "/reserve"], request.method[path = "/reserve"],
        form[key = "request_id"], form.value[key = "request_id"],
        reserve_data, reserve_reply, commit_data, commit_reply,
@@ -28,7 +28,7 @@ to net reserve(request_id: str, audience = "coordinator", scope = "append",
        reserve_reply.request_id, reserve_reply.status,
        commit_data.request_id, commit_data.reservation, commit_data.status, commit_data.receipt,
        commit_reply.request_id, commit_reply.reservation, commit_reply.status,
-       "GET", "POST", "reserve", "commit", "http:", "|", "\n", "text/plain", "queued", "not found"
+       "GET", "POST", "reserve", "commit", "commit:", "http:", "|", "\n", "text/plain", "queued", "not found"
   reply json(ok: bool, status: str, reservation: str, receipt: str).
 
 to net commit(request_id: str, reservation: str)
@@ -44,7 +44,7 @@ to net commit(request_id: str, reservation: str)
        reserve_reply.request_id, reserve_reply.status,
        commit_data.request_id, commit_data.reservation, commit_data.status, commit_data.receipt,
        commit_reply.request_id, commit_reply.reservation, commit_reply.status,
-       "GET", "POST", "reserve", "commit", "http:", "|", "\n", "text/plain", "queued", "not found"
+       "GET", "POST", "reserve", "commit", "commit:", "http:", "|", "\n", "text/plain", "queued", "not found"
   reply json(ok: bool, status: str, receipt: str).
 
 reserve(rid, id) :- request(rid, "POST", "/reserve"), form(rid, "request_id", id).

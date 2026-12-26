@@ -8,7 +8,7 @@ durable authority.
 Its entire security core—credential authentication, grant chain validation,
 permission narrowing, shared-ancestor quota accounting, idempotency, wire
 protocol decoding, JSON encoding, and journal replay—is written and proved in
-Rocq and extracted to OCaml (`runtime/delegation/delegation_core.ml`).
+Rocq and extracted to OCaml (`delegation/delegation_core.ml`).
 
 > **Scope at a glance**
 > - **One serial authority** backed by a single exclusively-locked SQLite
@@ -84,8 +84,9 @@ This walkthrough starts `olcoord` locally, delegates a narrowed grant from
 
 ### 1. Create `genesis.json`
 
-Generate strong random values for credentials and root grant IDs, and set
-`expires_at` to a future Unix timestamp in seconds:
+Generate strong random values for credentials and root grant IDs (for example
+`openssl rand -hex 24` for each), and set `expires_at` to a future Unix
+timestamp in seconds. `olcoord` refuses to start with the placeholders below:
 
 ```json
 {
@@ -144,6 +145,8 @@ olcoord --config genesis.json --db authority.sqlite \
   --bind ::1 --port 8790 \
   --tls-cert cert.pem --tls-key key.pem
 ```
+
+The steps below use the plain HTTP address.
 
 ### 4. Delegate a narrowed child grant (`owner` → `worker`)
 
@@ -305,15 +308,21 @@ COORDINATOR_AUTH="Bearer $WORKER_SECRET" \
 COORDINATOR_GRANT="$CHILD_GRANT" \
 OL_NET_ALLOW_PRIVATE=1 \
 OL_NET_ALLOW_HTTP_SECRETS=1 \
-ol run client_a.ol --sandbox --port 8081 \
-  --secret COORDINATOR_AUTH=127.0.0.1:8790 \
-  --secret COORDINATOR_GRANT=127.0.0.1:8790
+ol run client_a.ol --sandbox --bind 127.0.0.1 --port 8081 \
+  --secret COORDINATOR_AUTH=127.0.0.1:8799 \
+  --secret COORDINATOR_GRANT=127.0.0.1:8799
 ```
 
-Notes on sandbox egress guards (`runtime/ports/olnet.py`):
+The example's source names port 8799 and the quickstart above serves on 8790:
+start `olcoord` with `--port 8799`, or change the two URLs in the program (they
+are part of its checked contract), so that the URL and `--secret` agree.
+
+Notes on the sandbox's egress guards (outcome-lang's `runtime/ports/olnet.py`):
 - **`OL_NET_ALLOW_PRIVATE=1`** is required whenever a sandboxed OL program
   calls loopback `olcoord` (sandbox mode blocks private/loopback addresses by
-  default to prevent SSRF).
+  default to prevent SSRF). In the pinned outcome-lang it lifts that check for
+  *every* private address, not only the coordinator's: set it for that one
+  process, and only for a program whose `to net` addresses you have read.
 - **HTTPS vs. local HTTP**: sandbox mode refuses sending secrets over plain
   `http://` unless `OL_NET_ALLOW_HTTP_SECRETS=1` is set. For production local
   deployments without `OL_NET_ALLOW_HTTP_SECRETS=1`, start `olcoord` with
@@ -342,7 +351,7 @@ are rejected.
 
 | Section | Fields | Validation rules |
 | --- | --- | --- |
-| `credentials[]` | `secret` (str), `principal` (str) | Non-empty strings; both `secret` and `principal` must be unique across all entries. `secret` is the **entire** `Authorization` header value, scheme included (e.g. `"Bearer ..."` or `"Basic ..."`). |
+| `credentials[]` | `secret` (str), `principal` (str) | Non-empty strings; both `secret` and `principal` must be unique across all entries. `secret` is the **entire** `Authorization` header value, scheme included (e.g. `"Bearer ..."` or `"Basic ..."`). `olcoord` itself also refuses a secret that is a placeholder, has under 16 characters after the scheme, or has fewer than 6 different ones, unless `--allow-weak-secrets` is given. |
 | `edges[]` | `from` (str), `to` (str) | Both `from` and `to` must match a declared `principal` in `credentials`. |
 | `roots[]` | `id` (str), `subject` (str), `tenant` (str), `actor` (str), `audience` (str), `scope` (str), `resource` (str), `expires_at` (int), `depth` (int), `budget` (int), `uses` (int) | Unique non-empty `id`; non-empty `subject` and `tenant`; `actor` must match a declared `principal`; `expires_at` strictly greater than initialization time (`now < expires_at`, Unix seconds, exclusive); `depth >= 0`, `budget >= 0`, `uses >= 0`. |
 
@@ -358,8 +367,9 @@ are rejected.
   - The initial wire profile carries one `audience`, one `scope`, and one
     `resource` per grant; the formal kernel supports permission lists.
 - **Exact integers**: all timestamps, depths, budgets, amounts, and use limits
-  are arbitrary-precision integers (`Z` / Zarith). Floating-point numbers (such
-  as `1.0`) are rejected.
+  are exact integers (`Z` / Zarith) of at most **64 digits**; longer ones are
+  refused before they are read (`protocol_integers_bounded`). Floating-point
+  numbers (such as `1.0`) are rejected.
 - **Immutable per journal**: the exact genesis bytes are stored in SQLite on
   first startup (`coord_config`) and verified byte-for-byte on every restart.
   Online policy edits, key rotation, and schema migration are not implemented in
@@ -378,7 +388,9 @@ are rejected.
 
 - **Method**: `POST` only on all endpoints.
 - **Authentication**: exactly one `Authorization` header whose full value matches
-  a configured credential (`Bearer ...`, `Basic ...`, etc.).
+  a configured credential (`Bearer ...`, `Basic ...`, etc.). It is checked
+  first: without a configured credential nothing else of the request is decoded
+  (`protocol_unknown_client_ignored`).
 - **Framing**:
   - Exactly one `Content-Length` header whose value is the canonical decimal
     byte length of the body (`Transfer-Encoding` is always rejected).
@@ -386,8 +398,10 @@ are rejected.
   - Maximum request size: **80 KiB** (`81920` bytes); oversized requests return
     `413`.
   - Timeouts & concurrency: **10 s** read timeout, **5 s** send timeout, at most
-    **64** concurrent multiplexed connections (slow or stalled clients do not
-    block other callers).
+    **64** concurrent multiplexed connections. Slow or stalled clients do not
+    block other callers: when all 64 are taken, a new connection replaces the
+    one that has waited longest. A client whose connection is closed without an
+    answer retries with the same `request_id`.
 - **Strict parsing**: duplicate `Authorization`, `X-Outcome-Grant`,
   `Content-Type`, or `Content-Length` headers, extra or duplicate JSON keys,
   invalid UTF-8, or malformed percent-encoding on `/oauth/token` are all
@@ -473,8 +487,8 @@ HTTP status & error codes:
 | HTTP Status | `status` / `error` value | When it occurs |
 | --- | --- | --- |
 | `200` | `issued`, `pending`, `committed`, `released`, `revoked` | Command succeeded (or replayed an exact previous success). |
-| `400` | `invalid_request` (or RFC 6749 `{"error":"..."}` on `/oauth/token`) | Malformed JSON/form, extra/duplicate fields or headers, bad `Content-Length`, `Transfer-Encoding`, reference > 256 bytes, invalid UTF-8, or non-`POST`. On `/oauth/token`, authority errors also return `400` with `{"error": "invalid_grant" \| "invalid_target" \| "invalid_request"}` per RFC 6749 §5.2. Host framing errors return `{"ok":false,"error":"..."}`. |
-| `401` | `invalid_client` | Missing or unrecognized `Authorization` header (includes `WWW-Authenticate` challenge). |
+| `400` | `invalid_request` (or RFC 6749 `{"error":"..."}` on `/oauth/token`) | Malformed JSON/form, extra/duplicate fields or headers, bad `Content-Length`, `Transfer-Encoding`, reference > 256 bytes, integer > 64 digits, invalid UTF-8, or non-`POST`, from a client whose credential is configured (or with duplicate `Authorization` headers). On `/oauth/token`, authority errors also return `400` with `{"error": "invalid_grant" \| "invalid_target" \| "invalid_request"}` per RFC 6749 §5.2. Host framing errors return `{"ok":false,"error":"..."}`. |
+| `401` | `invalid_client` | Missing or unrecognized `Authorization` header, whatever else the request holds (includes `WWW-Authenticate` challenge). |
 | `403` | `invalid_grant` | Unknown, expired, revoked, wrong-actor, non-narrowing, or unauthorized grant (also used uniformly when revoking an unknown or unauthorized grant so grants cannot be probed). |
 | `403` | `invalid_target` | Requested `audience` or `resource` is outside the parent grant on `/v1/exchange` (`400` `{"error":"invalid_target"}` on `/oauth/token`). Reported **only** to the parent grant's authenticated actor after all other checks pass. |
 | `403` | `quota_or_state_conflict` | Requested reservation exceeds remaining `budget` or `uses` on the grant or any ancestor. |
@@ -489,6 +503,12 @@ HTTP status & error codes:
 
 - **Receipt key**: idempotency is keyed by `(authenticated_principal, request_id)`.
   Use a fresh `request_id` for every distinct operation.
+- **What is recorded**: a success that changes the authority's state (an
+  exchange, a reserve, and the commit, release or revocation that took effect).
+  A `status` query, and a commit, release or revocation of what is already
+  committed, released or revoked, changes nothing: it is answered from the
+  current state, is not journaled, and does not use up its `request_id`
+  (`coord_unrecorded_no_change`).
 - **Exact retry of a recorded success**: replays the original recorded response
   without modifying authority state.
   - Re-sending a `commit` request with the same `request_id` returns the
@@ -497,8 +517,6 @@ HTTP status & error codes:
   - Re-sending an `exchange` request replays the recorded issuance including its
     original `expires_in`; it does **not** renew the grant or extend its stored
     absolute `expires_at`. Treat it as a historical receipt.
-  - Re-sending a `status` request with an old `request_id` replays the old
-    recorded status. Always use a **new** `request_id` for a fresh status query.
 - **Changed payload with an existing `request_id`**: rejected with `409`
   (`idempotency_conflict`).
 - **Denials are never journaled**: a denied request records no receipt and
@@ -526,13 +544,17 @@ olcoord --check --config FILE.json
 | `--tls-key FILE` | *(none)* | PEM private key matching `--tls-cert`. |
 | `--max-clock-step SECS` | `300` | Maximum allowed forward wall-clock jump (seconds) beyond elapsed boot time before refusing requests (`503`). Pass `0` to disable. |
 | `--accept-clock` | `false` | Allow startup after a same-boot forward wall-clock jump exceeding `--max-clock-step` since the last persisted write. |
-| `--check` | `false` | Validate `--config` through the verified initializer and exit without opening a DB or socket. |
+| `--allow-weak-secrets` | `false` | Start although a client's secret can be guessed or is a placeholder. For demonstrations, and for a journal whose genesis (which cannot change) already has such a secret. |
+| `--check` | `false` | Validate `--config` through the verified initializer, check its secrets, and exit without opening a DB or socket. |
 | `--version`, `-V` | — | Print `olcoord <version>` and exit. |
 | `--help`, `-h` | — | Print usage summary and exit. |
 
-Environment variable: `OL_LIBSSL` overrides the OpenSSL 3 shared library path
-(`libssl.so.3`, `libssl.3.dylib`, `libssl-3-x64.dll`) when `--tls-cert` /
-`--tls-key` are enabled (see [docs/cli.md](cli.md)).
+Environment variables: with `--tls-cert` / `--tls-key`, `OL_LIBSSL` names the
+OpenSSL 3 library to use instead of the system's (`libssl.so.3`,
+`libssl.3.dylib`), and `OL_LIBCRYPTO` its libcrypto. Windows has no system
+OpenSSL: set `OL_LIBSSL` there to the full path of `libssl-3-x64.dll` (the
+libcrypto beside it is used), unless Git for Windows or MSYS2 has one at its
+usual place. `olcoord` does not look for it on `PATH`.
 
 ### Durability, SQLite locking, and backups
 
@@ -546,6 +568,12 @@ Environment variable: `OL_LIBSSL` overrides the OpenSSL 3 shared library path
   SQLite transaction before updating in-memory state or writing the HTTP reply.
   On any storage error, `olcoord` exits without sending a success reply;
   restarting replays the committed prefix.
+- **Growth**: the journal grows only with operations that change the authority's
+  state, and an event keeps the request's body and the headers that decide it
+  (`Authorization`, `Content-Type`, `Content-Length`, and `X-Outcome-Grant` on
+  `/v1/reserve`), no others. A principal that may delegate or reserve can still
+  grow it by doing so again and again (reserve and release, for instance);
+  there is no compaction, so watch the file's size and revoke what misbehaves.
 - **Backups**: stop `olcoord` cleanly before copying the SQLite file. Because
   the journal stores genesis credentials, headers, and grant material, treat the
   database file and its backups as secrets.
@@ -586,31 +614,35 @@ clock (`CLOCK_BOOTTIME` on Linux, `mach_continuous_time` on macOS,
 
 The repository includes an end-to-end verification script that rebuilds the
 Rocq proofs, checks that the committed extraction
-(`runtime/delegation/delegation_core.ml{,i}`) is byte-identical to a fresh
-extraction, audits all **69** public theorems in
+(`delegation/delegation_core.ml{,i}`) is byte-identical to a fresh
+extraction, audits all **80** public theorems in
 [`extraction/DelegationAssumptions.v`](../extraction/DelegationAssumptions.v)
 for `Closed under the global context` (zero axioms, zero `Admitted`), and runs
-both OCaml unit tests and the real HTTP/restart/sandboxed-OL integration suite:
+both OCaml unit tests and the real HTTP/HTTPS/restart/sandboxed-OL integration
+suite. CI (`.github/workflows/check.yml`) runs the same script:
 
 ```sh
-# Full native check (requires Rocq 9.0, OCaml/Dune, Python 3):
-bash scripts/verify-delegation.sh --native
-
-# Runtime unit tests + adversarial HTTP/OL checks only (no Rocq needed):
-bash scripts/verify-delegation.sh --runtime-only
-
-# Or run the full proof + runtime suite inside Docker (default OL_IMAGE=ol-dev:par):
+# Everything (Rocq 9.0, OCaml 5 with dune, Python 3, openssl):
 bash scripts/verify-delegation.sh
+
+# The proofs, extraction and audit only:
+bash scripts/verify-delegation.sh --proofs
+
+# Unit tests and HTTP/HTTPS/OL checks only (no Rocq needed):
+bash scripts/verify-delegation.sh --runtime-only
 ```
 
-To run the runtime tests manually from `runtime/`:
+It builds against the outcome-lang commit in `outcome-lang.pin`, which
+`tools/outcome-lang.sh` puts at `./outcome-lang` (`OUTCOME_LANG=DIR` takes it
+from a clone). When Rocq and OCaml 5 are in different opam switches, name them
+with `OL_ROCQ_SWITCH` and `OL_SWITCH`. To run the runtime tests by hand:
 
 ```sh
-dune build coordinator/olcoord.exe bin/ol.exe
-dune runtest delegation_test coordinator_test
-python3 test/delegation_http_checks.py \
+tools/build.sh
+tools/build.sh test
+python3 tests/delegation_http_checks.py \
   _build/default/coordinator/olcoord.exe \
-  _build/default/bin/ol.exe
+  _build/default/outcome-lang/runtime/bin/ol.exe
 ```
 
 ---
@@ -633,7 +665,7 @@ specification successor state and reply bytes, in `O(log n)` time per request
 (times delegation depth; revocation also traverses reservations charged under
 the revoked grant) and `O(n log n)` total journal replay time.
 
-Do not edit `runtime/delegation/delegation_core.ml` by hand; regenerate it from
+Do not edit `delegation/delegation_core.ml` by hand; regenerate it from
 [`extraction/ExtractDelegation.v`](../extraction/ExtractDelegation.v).
 
 | Behavior | Executable definitions and principal proof |
@@ -653,10 +685,12 @@ Do not edit `runtime/delegation/delegation_core.ml` by hand; regenerate it from
 | Wire results and errors round-trip through the verified JSON implementation | `protocol_reply_roundtrip`, `oauth_error_roundtrip` |
 | Restart replay reconstructs the same state and response sequence | `journal_prepare_replays`, `journal_accept_exact`, `journal_replay_append` |
 | A backward host clock cannot lower the authority's persisted time | `journal_time_monotone`, `journal_raise_related` |
-| Only fresh authenticated successes are journaled; replaying the journal rebuilds live state | `journal_handle_unrecorded`, `journal_handle_replays`, `protocol_apply_unchanged` |
+| Only fresh authenticated successes that change the state are journaled; replaying the journal rebuilds live state | `journal_handle_changes`, `coord_unrecorded_no_change`, `journal_handle_unrecorded`, `journal_handle_replays`, `protocol_apply_unchanged` |
+| The journal keeps only the headers that decide a request, and they decide it alike | `protocol_read_headers_exact`, `journal_handle_answers` |
+| Without a configured credential the rest of a request has no effect on the answer | `protocol_unknown_client_ignored` |
 | Missing credentials get `401` with a challenge; request framing is linear in body size | `protocol_missing_credential_challenge`, `byte_count_length` |
 | The indexed implementation refines the specification request by request | `impl_step_refines`, `impl_apply_refines`, `protocol_apply_impl_refines`, `protocol_init_impl_spec` |
-| Client-chosen references are at most 256 bytes | `protocol_refs_bounded` |
+| Client-chosen references are at most 256 bytes, integers at most 64 digits | `protocol_refs_bounded`, `protocol_integers_bounded` |
 | Out-of-parent audience/resource reports `invalid_target` only to the parent's actor | `coord_exchange_success` |
 | Validated raw genesis and replayed wire history preserve state safety and root provenance | `journal_service_safety` |
 
@@ -666,9 +700,8 @@ Do not edit `runtime/delegation/delegation_core.ml` by hand; regenerate it from
 
 The logical security decisions, command/state semantics, protocol decoding,
 JSON serialization, and journal checks are proved and extracted. The thin host
-adapter in [`runtime/coordinator/olcoord.ml`](../runtime/coordinator/olcoord.ml)
-remains trusted for faithful I/O and ordering (see also
-[`SECURITY.md`](../SECURITY.md)):
+adapter in [`coordinator/olcoord.ml`](../coordinator/olcoord.ml)
+remains trusted for faithful I/O and ordering:
 
 - **HTTP framing & TLS**: `olcoord.ml` reuses OL's HTTP parser/sender and
   OpenSSL 3 TLS adapter (`Ol_tls`). Socket framing, TLS handshakes, and header
