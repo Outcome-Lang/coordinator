@@ -5,6 +5,7 @@ This is executable integration evidence, not a substitute for the Rocq proofs.
 All credentials/tokens are generated and retained by this host-side driver.
 """
 import concurrent.futures
+import contextlib
 import http.client
 import json
 import os
@@ -12,6 +13,7 @@ from pathlib import Path
 import secrets
 import socket
 import sqlite3
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -74,6 +76,7 @@ class CoordinatorHTTP(unittest.TestCase):
         self.config_file = self.directory / "config.json"
         self.config_file.write_text(json.dumps(self.config), encoding="utf-8")
         self.database = self.directory / "coordinator.sqlite"
+        self.tls = None
         self.start_coordinator()
 
     def tearDown(self):
@@ -128,7 +131,8 @@ class CoordinatorHTTP(unittest.TestCase):
         body = raw if raw is not None else json.dumps(payload).encode()
         if isinstance(body, str):
             body = body.encode()
-        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        connection = (http.client.HTTPSConnection("127.0.0.1", self.port, timeout=10, context=self.tls)
+                      if self.tls else http.client.HTTPConnection("127.0.0.1", self.port, timeout=10))
         connection.putrequest(method, path)
         connection.putheader("Content-Type", ctype)
         connection.putheader("Content-Length", str(len(body)))
@@ -316,7 +320,7 @@ class CoordinatorHTTP(unittest.TestCase):
         self.child()
         self.coordinator.terminate()
         self.coordinator.wait(timeout=5)
-        with sqlite3.connect(self.database) as db:
+        with contextlib.closing(sqlite3.connect(self.database)) as db, db:
             db.execute("UPDATE coord_events SET response = ? WHERE rowid = 1", ('{}',))
         process = self.spawn([COORD, "--config", str(self.config_file), "--db", str(self.database),
                               "--port", str(self.port)], "corrupt-replay")
@@ -353,14 +357,17 @@ class CoordinatorHTTP(unittest.TestCase):
         self.assertEqual(self.reserve(token, key="after-lost")[0], 403)
         self.assertIsNone(self.coordinator.poll())
 
-    def journal_rows(self):
+    def journal(self, sql):
         # The coordinator holds an exclusive lock: stop it to inspect the journal.
         self.coordinator.terminate()
         self.coordinator.wait(timeout=5)
-        with sqlite3.connect(self.database) as db:
-            rows = db.execute("SELECT COUNT(*) FROM coord_events").fetchone()[0]
+        with contextlib.closing(sqlite3.connect(self.database)) as db, db:
+            rows = db.execute(sql).fetchall()
         self.start_coordinator()
         return rows
+
+    def journal_rows(self):
+        return self.journal("SELECT COUNT(*) FROM coord_events")[0][0]
 
     def test_only_fresh_successes_are_journaled(self):
         token = self.child()
@@ -460,11 +467,12 @@ class CoordinatorHTTP(unittest.TestCase):
         self.assertEqual(self.reserve(token, key="k" * 256)[0], 200)
         self.assertEqual(self.finish("r" * 257, key="long")[0], 400)
 
+    @unittest.skipIf(os.name == "nt", "Windows has no boot id to compare the clock by")
     def test_restart_refused_after_forward_clock_jump(self):
         self.child()  # persists an event and a clock anchor
         self.coordinator.terminate()
         self.coordinator.wait(timeout=5)
-        with sqlite3.connect(self.database) as db:
+        with contextlib.closing(sqlite3.connect(self.database)) as db, db:
             boot_id, wall, boot = db.execute(
                 "SELECT value FROM ol_meta WHERE key = 'coord_clock_anchor'").fetchone()[0].split()
             # Pretend the last request was 10000 s earlier on the wall clock than
@@ -495,7 +503,8 @@ class CoordinatorHTTP(unittest.TestCase):
                        OL_NET_ALLOW_HTTP_SECRETS="1",
                        OL_NET_ALLOW_PRIVATE="1")
             ports[suffix] = free_port()
-            clients[suffix] = self.spawn([OL, "run", str(program), "--sandbox", "--port", str(ports[suffix]),
+            clients[suffix] = self.spawn([OL, "run", str(program), "--sandbox", "--bind", "127.0.0.1",
+                        "--port", str(ports[suffix]),
                         "--state-facts", "100", "--input-facts", "32", "--value-size", "2048",
                         "--secret", "COORDINATOR_AUTH=127.0.0.1:%d" % self.port,
                         "--secret", "COORDINATOR_GRANT=127.0.0.1:%d" % self.port], "client-" + suffix, env)

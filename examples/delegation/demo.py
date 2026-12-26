@@ -10,7 +10,7 @@ import unittest
 
 if len(sys.argv) != 3:
     raise SystemExit("usage: demo.py OLCOORD_EXE OL_EXE")
-source = Path(__file__).resolve().parents[2] / "runtime" / "test" / "delegation_http_checks.py"
+source = Path(__file__).resolve().parents[2] / "tests" / "delegation_http_checks.py"
 spec = importlib.util.spec_from_file_location("delegation_integration", source)
 integration = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(integration)

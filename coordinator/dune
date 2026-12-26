@@ -5,5 +5,5 @@
 
 (install
  (section bin)
- (package outcome-lang)
+ (package outcome-lang-coordinator)
  (files (olcoord.exe as olcoord)))

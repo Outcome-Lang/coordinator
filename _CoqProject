@@ -1,0 +1,24 @@
+# The authority core's proofs, over the theories of the pinned outcome-lang
+# (tools/outcome-lang.sh puts it at ./outcome-lang). Only what they use of it is listed.
+-Q theories OC
+-Q outcome-lang/theories OC
+-Q extraction OC.Extraction
+outcome-lang/theories/Types.v
+outcome-lang/theories/Crypto.v
+outcome-lang/theories/Expr.v
+outcome-lang/theories/Protocol.v
+outcome-lang/theories/Json.v
+outcome-lang/theories/Order.v
+outcome-lang/theories/Rules.v
+outcome-lang/theories/Safety.v
+outcome-lang/theories/Semantics.v
+outcome-lang/theories/Props.v
+outcome-lang/theories/Outcomes.v
+outcome-lang/theories/Platform.v
+theories/Delegation.v
+theories/Coordination.v
+theories/CoordinationImpl.v
+theories/DelegationProtocol.v
+theories/DelegationJournal.v
+extraction/ExtractDelegation.v
+extraction/DelegationAssumptions.v
