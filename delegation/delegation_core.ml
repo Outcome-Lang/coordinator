@@ -4956,15 +4956,8 @@ let max_integer_digits =
 (** val digit_char0 : char -> bool **)
 
 let digit_char0 c =
-  let n0 = nat_of_ascii c in
-  (&&)
-    (Nat.leb (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
-      (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
-      (S (S (S O)))))))))))))))))))))))))))))))))))))))))))))))) n0)
-    (Nat.leb n0 (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
-      (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
-      (S (S (S (S (S (S (S (S (S (S (S (S (S
-      O))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+  existsb ((=) c)
+    ('0' :: ('1' :: ('2' :: ('3' :: ('4' :: ('5' :: ('6' :: ('7' :: ('8' :: ('9' :: []))))))))))
 
 (** val short_numbers :
     char list -> bool -> bool -> Big_int_Z.big_int -> bool **)

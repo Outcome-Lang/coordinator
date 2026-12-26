@@ -28,7 +28,7 @@ Definition strict_fields (fs : list (string * ty)) (kvs : list (string * json)) 
     outside strings, a longer run of digits is no request of this protocol. *)
 Definition max_integer_digits : Z := 64.
 Definition digit_char (c : ascii) : bool :=
-  let n := nat_of_ascii c in (Nat.leb 48 n && Nat.leb n 57)%bool.
+  existsb (Ascii.eqb c) ["0";"1";"2";"3";"4";"5";"6";"7";"8";"9"]%char.
 Fixpoint short_numbers (cs : list ascii) (quoted escaped : bool) (run : Z) : bool :=
   match cs with
   | [] => true
