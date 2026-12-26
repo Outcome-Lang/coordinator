@@ -486,6 +486,41 @@ class CoordinatorHTTP(unittest.TestCase):
         self.start_coordinator(extra=("--accept-clock",))
         self.assertEqual(self.reserve(self.child(key="after-clock"), key="ok")[0], 200)
 
+    @unittest.skipIf(os.name == "nt" and not os.environ.get("OL_LIBSSL"), "set OL_LIBSSL to OpenSSL 3's libssl")
+    def test_https_answers_every_client(self):
+        cert, key = self.directory / "cert.pem", self.directory / "key.pem"
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
+                        "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1",
+                        "-keyout", str(key), "-out", str(cert)], check=True, capture_output=True)
+        self.coordinator.terminate()
+        self.coordinator.wait(timeout=5)
+        self.start_coordinator(extra=("--tls-cert", str(cert), "--tls-key", str(key)))
+        for version in (ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_3):
+            with self.subTest(version=version.name):
+                self.tls = ssl.create_default_context(cafile=str(cert))
+                self.tls.minimum_version = self.tls.maximum_version = version
+                name = version.name
+                token = self.child(key="exchange-" + name, budget=1, uses=1)
+                first = self.reserve(token, key="reserve-" + name)
+                self.assertEqual(first[0], 200, first)
+                committed = self.finish(first[1]["reservation"], key="commit-" + name)
+                self.assertEqual((committed[0], committed[1]["status"]), (200, "committed"))
+                for _ in range(20):
+                    self.assertEqual(self.reserve(token, key="reserve-" + name), first)
+                self.assertEqual(self.reserve(token, key="none-" + name, principal=None)[0], 401)
+                self.assertEqual(self.request("/v1/reserve", token=token, raw="{")[0], 400)
+                with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+                    answers = list(pool.map(lambda _: self.reserve(token, key="reserve-" + name), range(24)))
+                self.assertEqual(answers, [first] * 24)
+        # a client that does not speak TLS gets no answer, and delays nobody
+        with socket.create_connection(("127.0.0.1", self.port), timeout=5) as plain:
+            plain.sendall(b"POST /v1/reserve HTTP/1.1\r\nContent-Length: 0\r\n\r\n")
+            try:
+                self.assertNotIn(b"HTTP/1.1", plain.recv(4096))
+            except ConnectionError:
+                pass
+        self.assertEqual(self.reserve(token, key="reserve-TLSv1_3"), first)
+
     def test_queries_and_repeats_are_not_journaled(self):
         token = self.child()
         status, held = self.reserve(token, key="held")

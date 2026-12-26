@@ -243,6 +243,7 @@ type conn = {
   fd : Unix.file_descr;
   tls : Olc.Ol_tls.conn option;
   mutable tls_ready : bool;
+  mutable replied : bool; (* the reply is queued: close once it is sent *)
   input : Buffer.t;
   mutable output : string option;
   mutable offset : int;
@@ -277,7 +278,7 @@ let serve ?tls_ctx ~bind db state port clock =
           if c.offset >= len then (
             c.output <- None;
             c.offset <- 0;
-            if c.tls_ready || c.tls = None then close c)
+            if c.replied then close c)
           else
             match Unix.single_write_substring c.fd s c.offset (len - c.offset) with
             | 0 -> close c
@@ -302,8 +303,8 @@ let serve ?tls_ctx ~bind db state port clock =
     match encrypted with
     | None -> close c
     | Some wire ->
-        c.output <- Some wire;
-        c.offset <- 0;
+        c.replied <- true;
+        append_wire c wire;
         c.deadline <- Unix.gettimeofday () +. send_timeout;
         flush c
   in
@@ -316,7 +317,7 @@ let serve ?tls_ctx ~bind db state port clock =
           (try Unix.set_nonblock fd with Unix.Unix_error _ -> ());
           (try Unix.setsockopt fd Unix.TCP_NODELAY true with Unix.Unix_error _ -> ());
           let tls = Option.map Olc.Ol_tls.create_conn tls_ctx in
-          conns := { fd; tls; tls_ready = (tls = None); input = Buffer.create 1024; output = None; offset = 0;
+          conns := { fd; tls; tls_ready = (tls = None); replied = false; input = Buffer.create 1024; output = None; offset = 0;
                      deadline = Unix.gettimeofday () +. request_timeout } :: !conns
         end
   in
