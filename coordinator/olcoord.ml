@@ -13,8 +13,10 @@
 
    Resource limits enforced here (availability only, not security decisions):
    a request is at most [max_request] bytes and must arrive within
-   [request_timeout] seconds; at most [max_conns] connections are open; reads
-   are multiplexed, so a stalled client delays nobody else. *)
+   [request_timeout] seconds; at most [max_conns] connections are open, and a
+   new one takes the place of the one that has waited longest, so no client can
+   keep the others out by holding connections; reads are multiplexed, so a
+   stalled client delays nobody else. *)
 module Exact = Z
 open Delegation_core
 module S = Olc.Storage
@@ -56,6 +58,40 @@ let read_file path =
   let channel = open_in_bin path in
   Fun.protect ~finally:(fun () -> close_in_noerr channel)
     (fun () -> really_input_string channel (in_channel_length channel))
+
+(* The verified initializer accepts any non-empty secret; whether one can be
+   guessed is the operator's to get right, and checked here. A secret is the
+   whole Authorization value, so its scheme does not count. Messages name the
+   principal, never the secret. *)
+let contains_ci text word =
+  let text = String.lowercase_ascii text and n = String.length word in
+  let rec at i = i + n <= String.length text && (String.sub text i n = word || at (i + 1)) in
+  at 0
+
+let placeholder value = List.exists (contains_ci value) ["replace_with"; "replace-with"; "changeme"; "change_me"; "change-me"]
+
+let guessable secret =
+  let value = match String.rindex_opt secret ' ' with
+    | Some i -> String.sub secret (i + 1) (String.length secret - i - 1)
+    | None -> secret
+  in
+  let seen = Hashtbl.create 32 in
+  String.iter (fun c -> Hashtbl.replace seen c ()) value;
+  String.length value < 16 || Hashtbl.length seen < 6
+
+let check_secrets (genesis : coord_impl) =
+  List.iter (fun c ->
+    if placeholder c.credential_secret then
+      die (Printf.sprintf "the secret of principal %S is a placeholder; generate a random one" c.credential_principal);
+    if guessable c.credential_secret then
+      die (Printf.sprintf
+        "the secret of principal %S can be guessed (under 16 characters, or too few different ones); \
+         generate a random one, or pass --allow-weak-secrets" c.credential_principal))
+    genesis.ci_credentials;
+  List.iter (fun g ->
+    if placeholder g.grant_id then
+      die (Printf.sprintf "the id of the root grant of %S is a placeholder; generate a random one" g.actor))
+    genesis.ci_grants
 
 let seconds wall = Exact.of_int64 (Int64.of_float wall)
 
@@ -250,11 +286,55 @@ type conn = {
   mutable deadline : float;
 }
 
+(* Windows has no system OpenSSL. Looked up by name, libssl and libcrypto are
+   whatever the working directory or PATH holds first, possibly from two
+   programs and of two versions, which corrupts memory. So there the pair is
+   named: OL_LIBSSL, or an installation at a known place, and the libcrypto
+   beside it ([Ol_tls] reads both variables). *)
+let choose_openssl () =
+  if Sys.win32 then begin
+    let set name = match Sys.getenv_opt name with Some "" | None -> None | found -> found in
+    let known = [{|C:\Program Files\Git\mingw64\bin\libssl-3-x64.dll|}; {|C:\msys64\mingw64\bin\libssl-3-x64.dll|}] in
+    let ssl = match set "OL_LIBSSL" with
+      | Some path when Filename.is_relative path -> die "OL_LIBSSL must be the library's full path"
+      | Some path -> path
+      | None ->
+          match List.find_opt Sys.file_exists known with
+          | Some path -> path
+          | None -> die "set OL_LIBSSL to the full path of the OpenSSL 3 library to use (libssl-3-x64.dll)"
+    in
+    let crypto = match set "OL_LIBCRYPTO" with
+      | Some path -> path
+      | None ->
+          let name = String.lowercase_ascii (Filename.basename ssl) in
+          let rest = if String.starts_with ~prefix:"libssl" name then String.sub name 6 (String.length name - 6)
+            else die "OL_LIBSSL does not name a libssl; set OL_LIBCRYPTO as well" in
+          Filename.concat (Filename.dirname ssl) ("libcrypto" ^ rest)
+    in
+    List.iter (fun path -> if not (Sys.file_exists path) then die ("no OpenSSL library at " ^ path)) [ssl; crypto];
+    Unix.putenv "OL_LIBSSL" ssl;
+    Unix.putenv "OL_LIBCRYPTO" crypto
+  end
+
+(* Like [Ol_platform.listen_socket], but the port is this process's alone: on
+   Windows SO_REUSEADDR lets another process bind the same port and receive
+   its requests, credentials included. Elsewhere it only skips the wait after
+   a restart. *)
+let listen_exclusive addr port =
+  let sock = Unix.socket ~cloexec:true (Unix.domain_of_sockaddr (Unix.ADDR_INET (addr, port))) Unix.SOCK_STREAM 0 in
+  try
+    if not Sys.win32 then Unix.setsockopt sock Unix.SO_REUSEADDR true;
+    Unix.bind sock (Unix.ADDR_INET (addr, port));
+    Unix.listen sock 64;
+    Unix.set_nonblock sock;
+    sock
+  with e -> (try Unix.close sock with Unix.Unix_error _ -> ()); raise e
+
 let serve ?tls_ctx ~bind db state port clock =
   let addr = Olc.Ol_platform.resolve_bind_addr bind in
   if not (Olc.Ol_platform.is_loopback_addr addr) then
     die "olcoord binds loopback addresses only (e.g. 127.0.0.1 or ::1)";
-  let socket = Olc.Ol_platform.listen_socket ~host:bind ~port () in
+  let socket = listen_exclusive addr port in
   let scheme = if tls_ctx <> None then "https" else "http" in
   Printf.printf "olcoord listening on %s://%s (one durable authority)\n%!"
     scheme (Olc.Ol_platform.format_host_port bind port);
@@ -312,8 +392,14 @@ let serve ?tls_ctx ~bind db state port clock =
     match Unix.accept ~cloexec:true socket with
     | exception Unix.Unix_error _ -> () (* EAGAIN, ECONNABORTED, EMFILE...: keep serving *)
     | fd, _ ->
-        if List.length !conns >= max_conns then (try Unix.close fd with Unix.Unix_error _ -> ())
-        else begin
+        begin
+          if List.length !conns >= max_conns then begin
+            (* newest first: the last is the oldest *)
+            let oldest = List.rev !conns in
+            match List.find_opt (fun c -> not c.replied) oldest with
+            | Some c -> close c
+            | None -> close (List.hd oldest)
+          end;
           (try Unix.set_nonblock fd with Unix.Unix_error _ -> ());
           (try Unix.setsockopt fd Unix.TCP_NODELAY true with Unix.Unix_error _ -> ());
           let tls = Option.map Olc.Ol_tls.create_conn tls_ctx in
@@ -422,7 +508,7 @@ let serve ?tls_ctx ~bind db state port clock =
 let () =
   let config = ref "" and database = ref "" and port = ref 8790 and bind = ref "127.0.0.1"
   and tls_cert = ref "" and tls_key = ref ""
-  and check = ref false and max_step = ref 300 and accept_clock = ref false in
+  and check = ref false and weak_ok = ref false and max_step = ref 300 and accept_clock = ref false in
   Arg.parse
     [("--version", Arg.Unit (fun () -> Printf.printf "olcoord %s\n" Olart.version; exit 0), " Print version and exit");
      ("-V", Arg.Unit (fun () -> Printf.printf "olcoord %s\n" Olart.version; exit 0), " Print version and exit");
@@ -436,6 +522,8 @@ let () =
       "SECONDS Refuse requests after a larger forward wall-clock jump (default 300; 0 disables)");
      ("--accept-clock", Arg.Set accept_clock,
       " Start even though the wall clock jumped forward since the last request");
+     ("--allow-weak-secrets", Arg.Set weak_ok,
+      " Start although a client's secret can be guessed (demonstrations only)");
      ("--check", Arg.Set check, " Validate genesis and exit")]
     (fun _ -> raise (Arg.Bad "unexpected argument"))
     "olcoord --config genesis.json --db authority.sqlite [--bind 127.0.0.1] [--port 8790] [--tls-cert FILE --tls-key FILE]";
@@ -445,8 +533,8 @@ let () =
     if !config = "" then die "--config is required";
     let raw_config = read_file !config in
     if !check then begin
-      match protocol_init (seconds (Unix.gettimeofday ())) raw_config with
-      | Some _ -> print_endline "genesis accepted by the verified initializer"
+      match protocol_init_impl (seconds (Unix.gettimeofday ())) raw_config with
+      | Some genesis -> if not !weak_ok then check_secrets genesis; print_endline "genesis accepted by the verified initializer"
       | None -> die "genesis rejected by the verified initializer"
     end else begin
       if !database = "" then die "--db is required";
@@ -455,7 +543,7 @@ let () =
       let tls_ctx =
         match !tls_cert, !tls_key with
         | "", "" -> None
-        | c, k when c <> "" && k <> "" -> Some (Olc.Ol_tls.create_ctx ~cert:c ~key:k)
+        | c, k when c <> "" && k <> "" -> choose_openssl (); Some (Olc.Ol_tls.create_ctx ~cert:c ~key:k)
         | _ -> die "--tls-cert and --tls-key must be given together"
       in
       let max_step = float_of_int !max_step in
@@ -468,6 +556,7 @@ let () =
       let db = Sqlite3.db_open !database in
       Fun.protect ~finally:(fun () -> ignore (Sqlite3.db_close db)) (fun () ->
         let state = initialize db raw_config in
+        if not !weak_ok then check_secrets state.js_core;
         check_restart_clock db clock !accept_clock;
         serve ?tls_ctx ~bind:!bind db state !port clock)
     end

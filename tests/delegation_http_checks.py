@@ -583,6 +583,55 @@ class CoordinatorHTTP(unittest.TestCase):
         self.assertEqual(self.request("/v1/reserve", token=token, raw=fields % ("9" * 64))[0], 403)
         self.assertEqual(self.request("/v1/reserve", token=token, raw=fields % "1")[0], 200)
 
+    def test_one_client_cannot_hold_every_connection(self):
+        token = self.child()
+        held = []
+        try:
+            for _ in range(80):
+                connection = socket.create_connection(("127.0.0.1", self.port), timeout=5)
+                connection.sendall(("POST /v1/reserve HTTP/1.1\r\nAuthorization: %s\r\nContent-Length: 50\r\n\r\n"
+                                    % self.auth["client-b"]).encode())
+                held.append(connection)
+            for n in range(5):
+                self.assertEqual(self.reserve(token, key="reserve")[0], 200)
+        finally:
+            for connection in held:
+                connection.close()
+
+    def test_guessable_and_placeholder_secrets_are_refused(self):
+        def check(*extra, **changes):
+            config = json.loads(json.dumps(self.config))
+            config["credentials"][0]["secret"] = changes.get("secret", config["credentials"][0]["secret"])
+            config["roots"][0]["id"] = changes.get("root", config["roots"][0]["id"])
+            path = self.directory / "secrets.json"
+            path.write_text(json.dumps(config))
+            return subprocess.run([COORD, "--config", str(path), "--check", *extra],
+                                  capture_output=True, text=True, timeout=10)
+        self.assertEqual(check().returncode, 0)
+        for changes in (dict(secret="Bearer short"), dict(secret="Bearer " + "a" * 40), dict(secret="hunter2"),
+                        dict(secret="Bearer REPLACE_WITH_RANDOM_OWNER_SECRET"),
+                        dict(root="REPLACE_WITH_RANDOM_ROOT_REFERENCE")):
+            with self.subTest(changes=changes):
+                result = check(**changes)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("owner-a", result.stderr)
+                self.assertNotIn(changes.get("secret", "REPLACE_WITH"), result.stdout + result.stderr)
+                self.assertEqual(check("--allow-weak-secrets", **changes).returncode, 0)
+        # serving checks the same, before it answers anyone
+        self.config["credentials"][0]["secret"] = "Bearer short"
+        path = self.directory / "weak.json"
+        path.write_text(json.dumps(self.config))
+        refused = self.spawn([COORD, "--config", str(path), "--db", str(self.directory / "weak.sqlite"),
+                              "--port", str(free_port())], "weak")
+        self.assertNotEqual(refused.wait(timeout=10), 0)
+
+    def test_the_port_is_not_shared(self):
+        with socket.socket() as other:
+            other.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            with self.assertRaises(OSError):
+                other.bind(("127.0.0.1", self.port))
+                other.listen()
+
     @unittest.skipUnless(OL, "supply OL_EXE to run the real sandbox client integration")
     def test_two_real_sandboxed_ol_programs(self):
         tokens = {"a": self.child(), "b": self.child("client-b")}
