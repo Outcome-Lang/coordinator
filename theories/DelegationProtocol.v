@@ -23,8 +23,28 @@ Definition only_keys {A} (names : list string) (kvs : list (string * A)) :=
 
 Definition strict_fields (fs : list (string * ty)) (kvs : list (string * json)) :=
   if only_keys (map fst fs) kvs then json_fields fs kvs else None.
+(** Integers have at most [max_integer_digits] digits. Reading a number costs
+    more than its length, so the digits are counted before the body is parsed:
+    outside strings, a longer run of digits is no request of this protocol. *)
+Definition max_integer_digits : Z := 64.
+Definition digit_char (c : ascii) : bool :=
+  let n := nat_of_ascii c in (Nat.leb 48 n && Nat.leb n 57)%bool.
+Fixpoint short_numbers (cs : list ascii) (quoted escaped : bool) (run : Z) : bool :=
+  match cs with
+  | [] => true
+  | c :: rest =>
+      if quoted then
+        if escaped then short_numbers rest true false 0
+        else if Ascii.eqb c "\" then short_numbers rest true true 0
+        else short_numbers rest (negb (Ascii.eqb c """")) false 0
+      else if digit_char c then
+        if Z.ltb run max_integer_digits then short_numbers rest false false (Z.succ run)
+        else false
+      else short_numbers rest (Ascii.eqb c """") false 0
+  end.
+
 Definition strict_json (fs : list (string * ty)) (body : string) :=
-  if utf8_valid body then
+  if utf8_valid body && short_numbers (list_ascii_of_string body) false false 0 then
     match jparse body with Some (JObj kvs) => strict_fields fs kvs | _ => None end
   else None.
 
@@ -48,7 +68,7 @@ Theorem strict_json_spec : forall fs body vs,
     Forall (fun kv => In (fst kv) (map fst fs)) kvs.
 Proof.
   intros fs body vs H. unfold strict_json in H.
-  destruct (utf8_valid body); try discriminate.
+  destruct (utf8_valid body && short_numbers _ _ _ _); try discriminate.
   destruct (jparse body) as [[|b|n|s|a|kvs]|] eqn:E; try discriminate.
   apply strict_fields_spec in H. destruct H as [Hf Hk]. split.
   - unfold json_get. rewrite E. exact Hf.
@@ -180,8 +200,10 @@ Definition form_one (name : string) (ps : list (string * string)) : option strin
   match filter (fun kv => String.eqb (fst kv) name) ps with
   | [(_,v)] => Some v | _ => None end.
 Definition form_number (s : string) : option Z :=
-  match decode [("n",[TInt])] ("n " ++ s) with
-  | Some (_, [VInt n]) => Some n | _ => None end.
+  if Z.leb (byte_count s) (Z.succ max_integer_digits) then
+    match decode [("n",[TInt])] ("n " ++ s) with
+    | Some (_, [VInt n]) => Some n | _ => None end
+  else None.
 Definition form_value (t : ty) (s : string) : option value :=
   match t with
   | TStr => Some (VStr s)
@@ -262,6 +284,17 @@ Definition refs_bounded (rc : string * coord_command) : bool :=
   | CmdRevoke t => short_reference t
   end.
 
+(** Every integer a command carries is below 10^[max_integer_digits]. *)
+Definition integer_limit : Z := Z.pow 10 max_integer_digits.
+Definition short_integer (z : Z) : bool := Z.ltb (Z.abs z) integer_limit.
+Definition integers_bounded (rc : string * coord_command) : bool :=
+  match snd rc with
+  | CmdExchange _ _ _ _ _ expires depth budget uses =>
+      short_integer expires && short_integer depth && short_integer budget && short_integer uses
+  | CmdReserve _ _ _ _ amount => short_integer amount
+  | _ => true
+  end.
+
 Definition protocol_decode (meth path : string) (hs : list (string * string)) (body : string)
   : option (string * (string * coord_command)) :=
   if (match header_matches "transfer-encoding" hs, single_header "content-length" hs with
@@ -280,7 +313,7 @@ Definition protocol_decode (meth path : string) (hs : list (string * string)) (b
             else decode_json_command path "" body
           else None in
         match decoded with
-        | Some rc => if refs_bounded rc then Some (credential,rc) else None
+        | Some rc => if refs_bounded rc && integers_bounded rc then Some (credential,rc) else None
         | None => None end
     | _,_ => None end
   else None else None.
@@ -304,12 +337,13 @@ Proof.
                            | Some tok => decode_json_command path tok body | None => None end
                       else decode_json_command path "" body
                  else None) as [p|]; try discriminate.
-  destruct (refs_bounded p); try discriminate.
+  destruct (refs_bounded p && integers_bounded p); try discriminate.
   injection H as <- <-. split; [exact M|eapply single_header_exact; eauto].
 Qed.
 
-Theorem protocol_refs_bounded : forall meth path hs body credential rc,
-  protocol_decode meth path hs body = Some (credential,rc) -> refs_bounded rc = true.
+Lemma protocol_decode_bounded : forall meth path hs body credential rc,
+  protocol_decode meth path hs body = Some (credential,rc) ->
+  refs_bounded rc && integers_bounded rc = true.
 Proof.
   intros meth path hs body credential rc H. unfold protocol_decode in H.
   repeat match type of H with
@@ -318,6 +352,14 @@ Proof.
   end.
   all: injection H as _ <-; assumption.
 Qed.
+
+Theorem protocol_refs_bounded : forall meth path hs body credential rc,
+  protocol_decode meth path hs body = Some (credential,rc) -> refs_bounded rc = true.
+Proof. intros. apply protocol_decode_bounded in H. apply andb_true_iff in H; tauto. Qed.
+
+Theorem protocol_integers_bounded : forall meth path hs body credential rc,
+  protocol_decode meth path hs body = Some (credential,rc) -> integers_bounded rc = true.
+Proof. intros. apply protocol_decode_bounded in H. apply andb_true_iff in H; tauto. Qed.
 
 Definition reply_fields : list (string * ty) :=
   [("ok",TBool);("status",TStr);("reservation",TStr);("receipt",TStr);
@@ -405,28 +447,57 @@ Theorem protocol_reply_extensional : forall a b,
   reply_values a = reply_values b -> protocol_reply a = protocol_reply b.
 Proof. intros a b H. unfold protocol_reply. rewrite H. reflexivity. Qed.
 
-(** A request that does not decode is answered 401 with a challenge when it
-    carries no credential at all, and 400 otherwise (including duplicated
-    credentials, which RFC 6749 treats as an invalid request). *)
-Definition protocol_reject (path : string) (hs : list (string * string)) : Z * string :=
+(** Does the request carry exactly one credential, and is it a configured one?
+    This is decided from the headers alone, before any byte of the body is
+    decoded. *)
+Definition protocol_known_client (hs : list (string * string)) (cs : list coord_credential) : bool :=
+  match single_header "authorization" hs with
+  | Some credential =>
+      match coord_authenticate credential cs with Some _ => true | None => false end
+  | None => false
+  end.
+
+(** A request that is not carried out is answered 401 with a challenge when it
+    has no credential, or one that is not configured, and 400 otherwise
+    (including duplicated credentials, which RFC 6749 treats as an invalid
+    request). *)
+Definition protocol_reject (path : string) (hs : list (string * string))
+    (cs : list coord_credential) : Z * string :=
   match header_matches "authorization" hs with
   | [] => protocol_response path (coord_error "invalid_client")
+  | [(_, credential)] =>
+      match coord_authenticate credential cs with
+      | None => protocol_response path (coord_error "invalid_client")
+      | Some _ => (400%Z, protocol_error)
+      end
   | _ => (400%Z, protocol_error)
   end.
 
 Definition protocol_apply (now : Z) (entropy meth path : string)
   (hs : list (string * string)) (body : string) (s : coord_state)
   : coord_state * (Z * string) :=
-  match protocol_decode meth path hs body with
-  | None => (s, protocol_reject path hs)
-  | Some (credential,(rid,cmd)) =>
-      let '(s',r) := coord_apply now entropy credential rid cmd s in
-      (s', protocol_response path r)
-  end.
+  if protocol_known_client hs (coord_credentials s) then
+    match protocol_decode meth path hs body with
+    | None => (s, protocol_reject path hs (coord_credentials s))
+    | Some (credential,(rid,cmd)) =>
+        let '(s',r) := coord_apply now entropy credential rid cmd s in
+        (s', protocol_response path r)
+    end
+  else (s, protocol_reject path hs (coord_credentials s)).
 
 Theorem malformed_request_no_effect : forall now entropy meth path hs body s,
   protocol_decode meth path hs body = None ->
-  protocol_apply now entropy meth path hs body s = (s, protocol_reject path hs).
+  protocol_apply now entropy meth path hs body s = (s, protocol_reject path hs (coord_credentials s)).
+Proof.
+  intros. unfold protocol_apply. rewrite H.
+  destruct (protocol_known_client hs (coord_credentials s)); reflexivity.
+Qed.
+
+(** Without a configured credential nothing else of the request matters: not
+    its method, not its body, not the time. *)
+Theorem protocol_unknown_client_ignored : forall now entropy meth path hs body s,
+  protocol_known_client hs (coord_credentials s) = false ->
+  protocol_apply now entropy meth path hs body s = (s, protocol_reject path hs (coord_credentials s)).
 Proof. intros. unfold protocol_apply. rewrite H. reflexivity. Qed.
 
 Theorem protocol_missing_credential_challenge : forall now entropy meth path hs body s,
@@ -436,9 +507,9 @@ Theorem protocol_missing_credential_challenge : forall now entropy meth path hs 
   fst (protocol_response path (coord_error "invalid_client")) = 401%Z.
 Proof.
   intros now entropy meth path hs body s H. split; [|apply protocol_response_invalid_client].
-  unfold protocol_apply. destruct (protocol_decode meth path hs body) as [[c rc]|] eqn:D.
-  - apply protocol_auth_exact in D as [_ [k K]]. rewrite H in K; discriminate.
+  rewrite protocol_unknown_client_ignored.
   - unfold protocol_reject; rewrite H; reflexivity.
+  - unfold protocol_known_client, single_header; rewrite H; reflexivity.
 Qed.
 
 Theorem protocol_dispatch_exact : forall now entropy meth path hs body s c rid cmd,
@@ -446,7 +517,15 @@ Theorem protocol_dispatch_exact : forall now entropy meth path hs body s c rid c
   protocol_apply now entropy meth path hs body s =
     let '(s',r) := coord_apply now entropy c rid cmd s in
     (s',protocol_response path r).
-Proof. intros. unfold protocol_apply. rewrite H. reflexivity. Qed.
+Proof.
+  intros now entropy meth path hs body s c rid cmd H. unfold protocol_apply. rewrite H.
+  destruct (protocol_known_client hs (coord_credentials s)) eqn:K; [reflexivity|].
+  apply protocol_auth_exact in H as [_ [k A]].
+  unfold protocol_known_client, single_header in K. rewrite A in K.
+  destruct (coord_authenticate c (coord_credentials s)) eqn:C; [discriminate|].
+  rewrite (coord_invalid_client_no_change now entropy c rid cmd s C).
+  unfold protocol_reject. rewrite A, C. reflexivity.
+Qed.
 
 Definition credential_fields : list (string * ty) := [("secret",TStr);("principal",TStr)].
 Definition edge_fields : list (string * ty) := [("from",TStr);("to",TStr)].
@@ -533,7 +612,7 @@ Qed.
 
 Theorem strict_json_utf8 : forall fs body vs,
   strict_json fs body = Some vs -> utf8_valid body = true.
-Proof. intros; unfold strict_json in H; destruct (utf8_valid body); congruence. Qed.
+Proof. intros; unfold strict_json in H; destruct (utf8_valid body); [reflexivity|discriminate]. Qed.
 
 Theorem oauth_encoding_checked : forall body rc,
   decode_oauth body = Some rc -> form_encoding_ok body = true.
@@ -574,6 +653,7 @@ Theorem protocol_preserves_validity : forall now entropy meth path hs body s,
   CoordValid s -> CoordValid (fst (protocol_apply now entropy meth path hs body s)).
 Proof.
   intros now entropy meth path hs body s H. unfold protocol_apply.
+  destruct (protocol_known_client hs (coord_credentials s)); [|exact H].
   destruct (protocol_decode meth path hs body) as [[credential [rid cmd]]|]; [|exact H].
   destruct (coord_apply now entropy credential rid cmd s) as [next answer] eqn:E. simpl.
   pose proof (coord_apply_preserves now entropy credential rid cmd s H) as V.
@@ -600,12 +680,14 @@ Qed.
 Definition protocol_apply_impl (now : Z) (entropy meth path : string)
   (hs : list (string * string)) (body : string) (i : coord_impl)
   : coord_impl * (Z * string) :=
-  match protocol_decode meth path hs body with
-  | None => (i, protocol_reject path hs)
-  | Some (credential,(rid,cmd)) =>
-      let '(i',r) := impl_apply now entropy credential rid cmd i in
-      (i', protocol_response path r)
-  end.
+  if protocol_known_client hs (ci_credentials i) then
+    match protocol_decode meth path hs body with
+    | None => (i, protocol_reject path hs (ci_credentials i))
+    | Some (credential,(rid,cmd)) =>
+        let '(i',r) := impl_apply now entropy credential rid cmd i in
+        (i', protocol_response path r)
+    end
+  else (i, protocol_reject path hs (ci_credentials i)).
 
 (** Every request to the deployed coordinator yields exactly the spec's
     successor state and the spec's reply bytes. *)
@@ -615,9 +697,54 @@ Theorem protocol_apply_impl_refines : forall now entropy meth path hs body i i' 
 Proof.
   intros now entropy meth path hs body i i' out Inv H.
   unfold protocol_apply_impl in H; unfold protocol_apply.
+  change (coord_credentials (impl_abs i)) with (ci_credentials i).
+  destruct (protocol_known_client hs (ci_credentials i));
+    [|inversion H; subst; split; [reflexivity|exact Inv]].
   destruct (protocol_decode meth path hs body) as [[c [rid cmd]]|].
   - destruct (impl_apply now entropy c rid cmd i) as [i1 r] eqn:A.
     destruct (impl_apply_refines now entropy c rid cmd i i1 r Inv A) as [E I1].
     rewrite E. inversion H; subst. split; [reflexivity|exact I1].
   - inversion H; subst. split; [reflexivity|exact Inv].
+Qed.
+
+(** ** The headers a request is decided by
+
+    Everything else a client sends in its headers is ignored, so the journal
+    does not keep it: an event is no larger than its request's own fields. *)
+Definition header_read (path name : string) : bool :=
+  key_allowed ["authorization";"content-type";"content-length";"transfer-encoding"] name ||
+  (String.eqb name "x-outcome-grant" && String.eqb path "/v1/reserve").
+Definition protocol_read_headers (path : string) (hs : list (string * string)) :=
+  filter (fun kv => header_read path (lower (fst kv))) hs.
+
+Lemma header_matches_read : forall path name hs,
+  header_read path name = true ->
+  header_matches name (protocol_read_headers path hs) = header_matches name hs.
+Proof.
+  intros path name hs R. unfold header_matches, protocol_read_headers.
+  induction hs as [|kv hs IH]; [reflexivity|]. cbn [filter].
+  destruct (String.eqb (lower (fst kv)) name) eqn:N.
+  - apply String.eqb_eq in N. rewrite N, R. cbn [filter]. rewrite N, String.eqb_refl, IH. reflexivity.
+  - destruct (header_read path (lower (fst kv))); [|exact IH]. cbn [filter]. rewrite N. exact IH.
+Qed.
+
+Lemma protocol_decode_read_headers : forall meth path hs body,
+  protocol_decode meth path (protocol_read_headers path hs) body = protocol_decode meth path hs body.
+Proof.
+  intros meth path hs body. unfold protocol_decode, single_header.
+  rewrite !(header_matches_read path "transfer-encoding"), !(header_matches_read path "content-length"),
+    !(header_matches_read path "authorization"), !(header_matches_read path "content-type")
+    by reflexivity.
+  destruct (String.eqb path "/v1/reserve") eqn:P; [|reflexivity].
+  rewrite (header_matches_read path "x-outcome-grant"); [reflexivity|].
+  unfold header_read. rewrite P. reflexivity.
+Qed.
+
+Theorem protocol_read_headers_exact : forall now entropy meth path hs body i,
+  protocol_apply_impl now entropy meth path (protocol_read_headers path hs) body i =
+  protocol_apply_impl now entropy meth path hs body i.
+Proof.
+  intros. unfold protocol_apply_impl, protocol_known_client, protocol_reject, single_header.
+  rewrite protocol_decode_read_headers, !(header_matches_read path "authorization") by reflexivity.
+  reflexivity.
 Qed.

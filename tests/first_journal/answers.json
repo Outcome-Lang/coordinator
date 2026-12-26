@@ -1,0 +1,219 @@
+[
+ {
+  "path": "/v1/exchange",
+  "body": {
+   "request_id": "x",
+   "subject_token": "fixture-only-root-reference-0123456789",
+   "target_client": "worker",
+   "audience": "coordinator",
+   "scope": "append",
+   "resource": "urn:outcome:resource:ledger",
+   "expires_at": 4102444799,
+   "depth": 0,
+   "budget": 6,
+   "uses": 6
+  },
+  "authorization": "Bearer fixture-only-owner-0123456789",
+  "grant": null,
+  "status": 200,
+  "answer": {
+   "ok": true,
+   "status": "issued",
+   "reservation": "",
+   "receipt": "",
+   "access_token": "255b1dff4f03a9bd2fecb9a93262e694",
+   "expires_in": 2304166272,
+   "issued_token_type": "urn:outcome:token-type:delegation",
+   "token_type": "N_A"
+  }
+ },
+ {
+  "path": "/v1/reserve",
+  "body": {
+   "request_id": "r1",
+   "audience": "coordinator",
+   "scope": "append",
+   "resource": "urn:outcome:resource:ledger",
+   "amount": 1
+  },
+  "authorization": "Bearer fixture-only-worker-0123456789",
+  "grant": "255b1dff4f03a9bd2fecb9a93262e694",
+  "status": 200,
+  "answer": {
+   "ok": true,
+   "status": "pending",
+   "reservation": "b93927e91b939ba2fd8f68d5575b3aa5",
+   "receipt": "",
+   "access_token": "",
+   "expires_in": 0,
+   "issued_token_type": "urn:outcome:token-type:delegation",
+   "token_type": "N_A"
+  }
+ },
+ {
+  "path": "/v1/reserve",
+  "body": {
+   "request_id": "r2",
+   "audience": "coordinator",
+   "scope": "append",
+   "resource": "urn:outcome:resource:ledger",
+   "amount": 2
+  },
+  "authorization": "Bearer fixture-only-worker-0123456789",
+  "grant": "255b1dff4f03a9bd2fecb9a93262e694",
+  "status": 200,
+  "answer": {
+   "ok": true,
+   "status": "pending",
+   "reservation": "ca245245cccf9457315cab14fa8a4209",
+   "receipt": "",
+   "access_token": "",
+   "expires_in": 0,
+   "issued_token_type": "urn:outcome:token-type:delegation",
+   "token_type": "N_A"
+  }
+ },
+ {
+  "path": "/v1/commit",
+  "body": {
+   "request_id": "c1",
+   "reservation": "b93927e91b939ba2fd8f68d5575b3aa5"
+  },
+  "authorization": "Bearer fixture-only-worker-0123456789",
+  "grant": null,
+  "status": 200,
+  "answer": {
+   "ok": true,
+   "status": "committed",
+   "reservation": "b93927e91b939ba2fd8f68d5575b3aa5",
+   "receipt": "b93927e91b939ba2fd8f68d5575b3aa5",
+   "access_token": "",
+   "expires_in": 0,
+   "issued_token_type": "urn:outcome:token-type:delegation",
+   "token_type": "N_A"
+  }
+ },
+ {
+  "path": "/v1/commit",
+  "body": {
+   "request_id": "c2",
+   "reservation": "b93927e91b939ba2fd8f68d5575b3aa5"
+  },
+  "authorization": "Bearer fixture-only-worker-0123456789",
+  "grant": null,
+  "status": 200,
+  "answer": {
+   "ok": true,
+   "status": "committed",
+   "reservation": "b93927e91b939ba2fd8f68d5575b3aa5",
+   "receipt": "b93927e91b939ba2fd8f68d5575b3aa5",
+   "access_token": "",
+   "expires_in": 0,
+   "issued_token_type": "urn:outcome:token-type:delegation",
+   "token_type": "N_A"
+  }
+ },
+ {
+  "path": "/v1/release",
+  "body": {
+   "request_id": "l1",
+   "reservation": "ca245245cccf9457315cab14fa8a4209"
+  },
+  "authorization": "Bearer fixture-only-worker-0123456789",
+  "grant": null,
+  "status": 200,
+  "answer": {
+   "ok": true,
+   "status": "released",
+   "reservation": "ca245245cccf9457315cab14fa8a4209",
+   "receipt": "",
+   "access_token": "",
+   "expires_in": 0,
+   "issued_token_type": "urn:outcome:token-type:delegation",
+   "token_type": "N_A"
+  }
+ },
+ {
+  "path": "/v1/release",
+  "body": {
+   "request_id": "l2",
+   "reservation": "ca245245cccf9457315cab14fa8a4209"
+  },
+  "authorization": "Bearer fixture-only-worker-0123456789",
+  "grant": null,
+  "status": 200,
+  "answer": {
+   "ok": true,
+   "status": "released",
+   "reservation": "ca245245cccf9457315cab14fa8a4209",
+   "receipt": "",
+   "access_token": "",
+   "expires_in": 0,
+   "issued_token_type": "urn:outcome:token-type:delegation",
+   "token_type": "N_A"
+  }
+ },
+ {
+  "path": "/v1/reserve",
+  "body": {
+   "request_id": "r3",
+   "audience": "coordinator",
+   "scope": "append",
+   "resource": "urn:outcome:resource:ledger",
+   "amount": 3
+  },
+  "authorization": "Bearer fixture-only-worker-0123456789",
+  "grant": "255b1dff4f03a9bd2fecb9a93262e694",
+  "status": 200,
+  "answer": {
+   "ok": true,
+   "status": "pending",
+   "reservation": "f442ce6ce33b450682bee886e622d5e2",
+   "receipt": "",
+   "access_token": "",
+   "expires_in": 0,
+   "issued_token_type": "urn:outcome:token-type:delegation",
+   "token_type": "N_A"
+  }
+ },
+ {
+  "path": "/v1/revoke",
+  "body": {
+   "request_id": "v1",
+   "token": "255b1dff4f03a9bd2fecb9a93262e694"
+  },
+  "authorization": "Bearer fixture-only-owner-0123456789",
+  "grant": null,
+  "status": 200,
+  "answer": {
+   "ok": true,
+   "status": "revoked",
+   "reservation": "",
+   "receipt": "",
+   "access_token": "",
+   "expires_in": 0,
+   "issued_token_type": "urn:outcome:token-type:delegation",
+   "token_type": "N_A"
+  }
+ },
+ {
+  "path": "/v1/revoke",
+  "body": {
+   "request_id": "v2",
+   "token": "255b1dff4f03a9bd2fecb9a93262e694"
+  },
+  "authorization": "Bearer fixture-only-owner-0123456789",
+  "grant": null,
+  "status": 200,
+  "answer": {
+   "ok": true,
+   "status": "revoked",
+   "reservation": "",
+   "receipt": "",
+   "access_token": "",
+   "expires_in": 0,
+   "issued_token_type": "urn:outcome:token-type:delegation",
+   "token_type": "N_A"
+  }
+ }
+]

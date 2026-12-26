@@ -1,0 +1,33 @@
+{
+ "credentials": [
+  {
+   "secret": "Bearer fixture-only-owner-0123456789",
+   "principal": "owner"
+  },
+  {
+   "secret": "Bearer fixture-only-worker-0123456789",
+   "principal": "worker"
+  }
+ ],
+ "edges": [
+  {
+   "from": "owner",
+   "to": "worker"
+  }
+ ],
+ "roots": [
+  {
+   "id": "fixture-only-root-reference-0123456789",
+   "subject": "user",
+   "tenant": "tenant",
+   "actor": "owner",
+   "audience": "coordinator",
+   "scope": "append",
+   "resource": "urn:outcome:resource:ledger",
+   "expires_at": 4102444800,
+   "depth": 2,
+   "budget": 9,
+   "uses": 9
+  }
+ ]
+}

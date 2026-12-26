@@ -425,6 +425,22 @@ Definition coord_step (now : Z) (entropy principal : string) (cmd : coord_comman
       end
   end.
 
+(** Whether a success of [cmd] changes the authority. Reading a status, and
+    repeating a commit, release or revocation that already took effect, change
+    nothing: they leave no receipt, so a caller cannot grow the durable journal
+    by asking again, and a status is always the current one. *)
+Definition coord_records (cmd : coord_command) (s : coord_state) : bool :=
+  match cmd with
+  | CmdExchange _ _ _ _ _ _ _ _ _ | CmdReserve _ _ _ _ _ => true
+  | CmdCommit id | CmdRelease id =>
+      match coord_lookup_reservation id (coord_reservations s) with
+      | Some r => coord_pending r
+      | None => false
+      end
+  | CmdRevoke token => negb (memberb token (coord_revoked s))
+  | CmdStatus _ => false
+  end.
+
 Definition coord_apply (now : Z) (entropy credential request_id : string)
     (cmd : coord_command) (s : coord_state) : coord_state * coord_response :=
   match coord_authenticate credential (coord_credentials s) with
@@ -437,10 +453,11 @@ Definition coord_apply (now : Z) (entropy credential request_id : string)
           then (s, receipt_response r)
           else (s, coord_error "idempotency_conflict")
       | None =>
-          (* Only successes are recorded. A denial changes nothing, so a retry
-             with the same key is evaluated afresh (e.g. after budget is freed). *)
+          (* Only successes that change the authority are recorded. A denial
+             changes nothing, so a retry with the same key is evaluated afresh
+             (e.g. after budget is freed). *)
           let '(candidate, answer) := coord_step now entropy principal cmd s in
-          if response_ok answer
+          if response_ok answer && coord_records cmd s
           then (coord_with_receipt candidate (mkCoordReceipt principal request_id cmd answer), answer)
           else (s, answer)
       end
@@ -793,7 +810,7 @@ Proof.
   - destruct (coord_command_eq_dec cmd (receipt_command r)); exact H.
   - pose proof (coord_step_valid now entropy principal cmd s H) as V.
     destruct (coord_step now entropy principal cmd s) as [candidate answer].
-    destruct (response_ok answer); [exact V|exact H].
+    destruct (response_ok answer && coord_records cmd s); [exact V|exact H].
 Qed.
 
 Theorem coord_apply_validb : forall now entropy credential key cmd s,
@@ -1060,14 +1077,16 @@ Theorem coord_fresh_success : forall now entropy credential key cmd s s' answer 
   key <> "" -> coord_lookup_receipt principal key (coord_receipts s) = None ->
   coord_apply now entropy credential key cmd s = (s', answer) -> response_ok answer = true ->
   exists candidate, coord_step now entropy principal cmd s = (candidate, answer) /\
-    s' = coord_with_receipt candidate (mkCoordReceipt principal key cmd answer).
+    s' = if coord_records cmd s
+         then coord_with_receipt candidate (mkCoordReceipt principal key cmd answer) else s.
 Proof.
   intros now entropy credential key cmd s s' answer principal A K L H Hok.
   unfold coord_apply in H; rewrite A in H.
   assert (E : String.eqb key "" = false) by (apply String.eqb_neq; assumption).
   rewrite E, L in H.
   destruct (coord_step now entropy principal cmd s) as [candidate reply] eqn:S.
-  destruct (response_ok reply) eqn:O; inversion H; subst; [exists candidate; auto|congruence].
+  destruct (response_ok reply) eqn:O; cbn [andb] in H; [|inversion H; subst; congruence].
+  destruct (coord_records cmd s); inversion H; subst; exists candidate; auto.
 Qed.
 
 Theorem coord_release_committed_forbidden : forall now entropy principal id s r,
@@ -1112,7 +1131,7 @@ Proof.
   - destruct (coord_command_eq_dec cmd (receipt_command r)); exact Hin.
   - pose proof (coord_step_revocation_monotone now entropy principal cmd s id Hin) as M.
     destruct (coord_step now entropy principal cmd s) as [candidate answer].
-    destruct (response_ok answer); simpl in *; assumption.
+    destruct (response_ok answer && coord_records cmd s); simpl in *; assumption.
 Qed.
 
 (** ** The operator's mandatory delegation graph and trusted root provenance. *)
@@ -1147,7 +1166,7 @@ Proof.
   - destruct (coord_command_eq_dec cmd (receipt_command r)); reflexivity.
   - pose proof (coord_step_edges_immutable now entropy principal cmd s) as M.
     destruct (coord_step now entropy principal cmd s) as [candidate answer].
-    destruct (response_ok answer); simpl in *; auto.
+    destruct (response_ok answer && coord_records cmd s); simpl in *; auto.
 Qed.
 
 Inductive CoordDerived (roots : list grant) : grant -> Prop :=
@@ -1217,7 +1236,7 @@ Proof.
   - destruct (coord_command_eq_dec cmd (receipt_command r)); exact H.
   - pose proof (coord_step_provenance roots now entropy principal cmd s H) as M.
     destruct (coord_step now entropy principal cmd s) as [candidate answer].
-    destruct (response_ok answer); unfold CoordProvenance in *; simpl in *; assumption.
+    destruct (response_ok answer && coord_records cmd s); unfold CoordProvenance in *; simpl in *; assumption.
 Qed.
 
 Theorem coord_init_provenance : forall now cs edges roots s,
@@ -1246,7 +1265,7 @@ Proof.
   - destruct (coord_command_eq_dec cmd (receipt_command r)); reflexivity.
   - pose proof (coord_step_credentials_immutable now entropy principal cmd s) as M.
     destruct (coord_step now entropy principal cmd s) as [candidate answer].
-    destruct (response_ok answer); simpl in *; auto.
+    destruct (response_ok answer && coord_records cmd s); simpl in *; auto.
 Qed.
 
 Theorem coord_apply_grants_grow : forall now entropy credential key cmd s g,
@@ -1259,7 +1278,7 @@ Proof.
   - destruct (coord_command_eq_dec cmd (receipt_command r)); exact Hin.
   - pose proof (coord_step_grants_grow now entropy principal cmd s g Hin) as M.
     destruct (coord_step now entropy principal cmd s) as [candidate answer].
-    destruct (response_ok answer); simpl in *; assumption.
+    destruct (response_ok answer && coord_records cmd s); simpl in *; assumption.
 Qed.
 
 
@@ -1275,7 +1294,8 @@ Proof.
   destruct (coord_lookup_receipt principal key (coord_receipts s)) as [r|].
   - destruct (coord_command_eq_dec cmd (receipt_command r)); reflexivity.
   - destruct (coord_step now entropy principal cmd s) as [candidate answer].
-    destruct (response_ok answer) eqn:O; [simpl in H; congruence|reflexivity].
+    destruct (response_ok answer) eqn:O; cbn [andb] in *; [|reflexivity].
+    destruct (coord_records cmd s); [simpl in H; congruence|reflexivity].
 Qed.
 
 Theorem coord_failure_no_effect : forall now entropy credential key cmd s,
@@ -1316,3 +1336,143 @@ Theorem coord_released_commit_forbidden : forall now entropy principal id s r,
   reservation_owner r = principal -> reservation_phase r = Released ->
   coord_step now entropy principal (CmdCommit id) s = (s, coord_error "already_released").
 Proof. intros; cbn [coord_step]; rewrite H, H0, String.eqb_refl, H1; reflexivity. Qed.
+
+(** ** An unrecorded success loses nothing
+
+    [coord_apply] keeps the old state when a success is not recorded. That is
+    the state the step itself produces: a status changes nothing, a finished
+    commit or release stays finished, and nothing under a revoked grant is
+    still pending when it is revoked again. The last point is an invariant of
+    every reachable state. *)
+
+Definition RevokedSettled (s : coord_state) : Prop :=
+  forall r token, In r (coord_reservations s) -> In token (coord_revoked s) ->
+    In token (map grant_id (reservation_chain r)) -> reservation_phase r <> Pending.
+
+Lemma coord_set_when_settled : forall p phase rs r,
+  phase <> Pending -> In r (coord_set_when p phase rs) -> reservation_phase r = Pending ->
+  In r rs.
+Proof.
+  intros p phase rs r Hp Hin Pend. unfold coord_set_when in Hin.
+  apply in_map_iff in Hin as [r0 [E Hr0]].
+  destruct (p r0); subst r; [|exact Hr0].
+  cbn [coord_set_phase reservation_phase] in Pend. contradiction.
+Qed.
+
+Lemma coord_set_when_none : forall p phase rs,
+  (forall r, In r rs -> p r = false) -> coord_set_when p phase rs = rs.
+Proof.
+  intros p phase rs H; induction rs as [|r rs IH]; [reflexivity|].
+  rewrite coord_set_when_cons, (H r (or_introl eq_refl)), IH; [reflexivity|].
+  intros x Hx; apply H; right; exact Hx.
+Qed.
+
+Theorem coord_init_settled : forall now cs edges roots s,
+  coord_init now cs edges roots = Some s -> RevokedSettled s.
+Proof.
+  intros now cs edges roots s H; unfold coord_init in H.
+  destruct (_ && coord_validb _); [|discriminate]. injection H as <-.
+  intros r token [].
+Qed.
+
+Theorem coord_step_settled : forall now entropy principal cmd s,
+  RevokedSettled s -> RevokedSettled (fst (coord_step now entropy principal cmd s)).
+Proof.
+  intros now entropy principal cmd s S.
+  destruct (response_ok (snd (coord_step now entropy principal cmd s))) eqn:Ok;
+    [|rewrite coord_step_failure_no_change by exact Ok; exact S].
+  destruct (coord_step now entropy principal cmd s) as [s' answer] eqn:H.
+  cbn [fst snd] in Ok |- *.
+  destruct cmd as [token target wa ws wr exp depth budget uses|token audience scope resource amount
+    |id|id|token|id].
+  - (* exchange: reservations and revocations are untouched *)
+    cbn [coord_step] in H.
+    repeat match type of H with
+    | context [match ?e with _ => _ end] => destruct e eqn:?
+    end; inversion H; subst; try exact S.
+  - (* reserve: the new reservation's chain is live, so none of it is revoked *)
+    destruct (coord_reserve_authorized now entropy principal token audience scope resource amount
+      s s' answer H Ok) as [chain [C [El _]]].
+    cbn [coord_step] in H. rewrite C in H.
+    destruct (_ && eligible _ _ _ _ _ _ _); [|inversion H; subst; discriminate].
+    destruct (coord_fits chain amount (coord_reservations s)); [|inversion H; subst; discriminate].
+    inversion H; subst; clear H.
+    intros r t [<-|Hr] Ht Hc; [|exact (S r t Hr Ht Hc)].
+    cbn [reservation_chain] in Hc. cbn [coord_with_reservations coord_revoked] in Ht.
+    destruct El as [leaf [rest [-> [Live _]]]].
+    apply in_map_iff in Hc as [g [<- Hg]].
+    destruct (chain_ancestor_active _ _ _ _ Live Hg) as [_ Not]. contradiction.
+  - (* commit *)
+    cbn [coord_step] in H.
+    repeat match type of H with
+    | context [match ?e with _ => _ end] => destruct e eqn:?
+    end; inversion H; subst; try exact S.
+    intros r t Hr Ht Hc Pend. cbn [coord_with_reservations coord_reservations coord_revoked] in Hr, Ht.
+    apply coord_set_when_settled in Hr; [|discriminate|exact Pend]. exact (S r t Hr Ht Hc Pend).
+  - (* release *)
+    cbn [coord_step] in H.
+    repeat match type of H with
+    | context [match ?e with _ => _ end] => destruct e eqn:?
+    end; inversion H; subst; try exact S.
+    intros r t Hr Ht Hc Pend. cbn [coord_with_reservations coord_reservations coord_revoked] in Hr, Ht.
+    apply coord_set_when_settled in Hr; [|discriminate|exact Pend]. exact (S r t Hr Ht Hc Pend).
+  - (* revoke: the new token's reservations were just released *)
+    destruct (coord_revoke_releases_dependents now entropy principal token s s' answer H Ok)
+      as [_ [_ New]].
+    cbn [coord_step] in H.
+    destruct (coord_lookup_grant token (coord_grants s)); [|inversion H; subst; discriminate].
+    destruct (coord_may_revoke principal g); [|inversion H; subst; discriminate].
+    inversion H; subst; clear H.
+    intros r t Hr Ht Hc Pend. cbn [coord_revoked] in Ht.
+    assert (T : t = token \/ In t (coord_revoked s)).
+    { destruct (memberb token (coord_revoked s)); [right; exact Ht|].
+      destruct Ht as [<-|Ht]; [left; reflexivity|right; exact Ht]. }
+    destruct T as [->|T]; [exact (New r Hr Hc Pend)|].
+    cbn [coord_reservations] in Hr. unfold coord_release_dependents in Hr.
+    apply coord_set_when_settled in Hr; [|discriminate|exact Pend]. exact (S r t Hr T Hc Pend).
+  - (* status *)
+    cbn [coord_step] in H.
+    repeat match type of H with
+    | context [match ?e with _ => _ end] => destruct e eqn:?
+    end; inversion H; subst; exact S.
+Qed.
+
+Theorem coord_apply_settled : forall now entropy credential key cmd s,
+  RevokedSettled s -> RevokedSettled (fst (coord_apply now entropy credential key cmd s)).
+Proof.
+  intros now entropy credential key cmd s S; unfold coord_apply.
+  destruct (coord_authenticate credential (coord_credentials s)) as [principal|]; [|exact S].
+  destruct (String.eqb key ""); [exact S|].
+  destruct (coord_lookup_receipt principal key (coord_receipts s)) as [r|].
+  - destruct (coord_command_eq_dec cmd (receipt_command r)); exact S.
+  - pose proof (coord_step_settled now entropy principal cmd s S) as M.
+    destruct (coord_step now entropy principal cmd s) as [candidate answer].
+    destruct (response_ok answer && coord_records cmd s); [exact M|exact S].
+Qed.
+
+(** What [coord_apply] skips for an unrecorded success is no change at all. *)
+Theorem coord_unrecorded_no_change : forall now entropy principal cmd s,
+  RevokedSettled s -> coord_records cmd s = false ->
+  fst (coord_step now entropy principal cmd s) = s.
+Proof.
+  intros now entropy principal cmd s S R.
+  destruct cmd as [token target wa ws wr exp depth budget uses|token audience scope resource amount
+    |id|id|token|id]; cbn [coord_records] in R; try discriminate; cbn [coord_step].
+  - destruct (coord_lookup_reservation id (coord_reservations s)) as [r|]; [|reflexivity].
+    destruct (String.eqb principal (reservation_owner r)); [|reflexivity].
+    unfold coord_pending in R. destruct (reservation_phase r); [discriminate| |]; reflexivity.
+  - destruct (coord_lookup_reservation id (coord_reservations s)) as [r|]; [|reflexivity].
+    destruct (String.eqb principal (reservation_owner r)); [|reflexivity].
+    unfold coord_pending in R. destruct (reservation_phase r); [discriminate| |]; reflexivity.
+  - apply negb_false_iff in R.
+    destruct (coord_lookup_grant token (coord_grants s)); [|reflexivity].
+    destruct (coord_may_revoke principal g); [|reflexivity].
+    rewrite R. cbn [fst]. unfold coord_release_dependents.
+    rewrite coord_set_when_none; [destruct s; reflexivity|].
+    intros r Hr. destruct (memberb token (map grant_id (reservation_chain r))) eqn:T;
+      [|apply andb_false_r].
+    apply memberb_spec in T, R. pose proof (S r token Hr R T) as N.
+    unfold coord_pending. destruct (reservation_phase r); [contradiction| |]; reflexivity.
+  - destruct (coord_lookup_reservation id (coord_reservations s)) as [r|]; [|reflexivity].
+    destruct (String.eqb principal (reservation_owner r)); reflexivity.
+Qed.

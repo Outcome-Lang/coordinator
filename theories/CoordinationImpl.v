@@ -330,6 +330,18 @@ Definition impl_step (now : Z) (entropy principal : string) (cmd : coord_command
       end
   end.
 
+Definition impl_records (cmd : coord_command) (i : coord_impl) : bool :=
+  match cmd with
+  | CmdExchange _ _ _ _ _ _ _ _ _ | CmdReserve _ _ _ _ _ => true
+  | CmdCommit id | CmdRelease id =>
+      match SM.find id (ci_res i) with
+      | Some r => coord_pending r
+      | None => false
+      end
+  | CmdRevoke token => negb (SM.mem token (ci_revoked_map i))
+  | CmdStatus _ => false
+  end.
+
 Definition impl_apply (now : Z) (entropy credential request_id : string)
     (cmd : coord_command) (i : coord_impl) : coord_impl * coord_response :=
   match coord_authenticate credential (ci_credentials i) with
@@ -343,7 +355,7 @@ Definition impl_apply (now : Z) (entropy credential request_id : string)
           else (i, coord_error "idempotency_conflict")
       | None =>
           let '(candidate, answer) := impl_step now entropy principal cmd i in
-          if response_ok answer
+          if response_ok answer && impl_records cmd i
           then (impl_with_receipt candidate (mkCoordReceipt principal request_id cmd answer), answer)
           else (i, answer)
       end
@@ -998,6 +1010,15 @@ Proof.
     destruct (String.eqb principal (reservation_owner r)); leaf H Inv.
 Qed.
 
+Lemma impl_records_eq : forall cmd i, ImplInv i ->
+  impl_records cmd i = coord_records cmd (impl_abs i).
+Proof.
+  intros cmd i Inv; destruct cmd; cbn [impl_records coord_records]; try reflexivity.
+  - rewrite (abs_res_lookup i Inv); reflexivity.
+  - rewrite (abs_res_lookup i Inv); reflexivity.
+  - rewrite (abs_revoked_mem i Inv); reflexivity.
+Qed.
+
 Theorem impl_apply_refines : forall now entropy credential key cmd i i' answer,
   ImplInv i -> impl_apply now entropy credential key cmd i = (i', answer) ->
   coord_apply now entropy credential key cmd (impl_abs i) = (impl_abs i', answer) /\ ImplInv i'.
@@ -1013,8 +1034,8 @@ Proof.
   - destruct (coord_command_eq_dec cmd (receipt_command r)); leaf H Inv.
   - destruct (impl_step now entropy principal cmd i) as [c a] eqn:S.
     destruct (impl_step_refines now entropy principal cmd i c a Inv S) as [E Ic].
-    rewrite E.
-    destruct (response_ok a); inversion H; subst; clear H.
+    rewrite E, <- (impl_records_eq cmd i Inv).
+    destruct (response_ok a && impl_records cmd i); inversion H; subst; clear H.
     + split; [reflexivity|].
       pose proof Ic as [IG' [IC' [IR' [RI' IP']]]].
       apply mk_inv; unfold impl_with_receipt; proj; [exact IG'|exact IC'|exact IR'|exact RI'|].
@@ -1034,7 +1055,8 @@ Proof.
   destruct (PM.find (principal, key) (ci_receipt_map i)) as [r|].
   - destruct (coord_command_eq_dec cmd (receipt_command r)); reflexivity.
   - destruct (impl_step now entropy principal cmd i) as [c a].
-    destruct (response_ok a) eqn:O; [simpl in H; congruence|reflexivity].
+    destruct (response_ok a) eqn:O; cbn [andb] in *; [|reflexivity].
+    destruct (impl_records cmd i); [simpl in H; congruence|reflexivity].
 Qed.
 
 Theorem impl_init_spec : forall s,

@@ -71,3 +71,14 @@ Print Assumptions journal_handle_recorded.
 Print Assumptions journal_handle_unrecorded.
 Print Assumptions journal_handle_replays.
 Print Assumptions journal_raise_related.
+Print Assumptions coord_init_settled.
+Print Assumptions coord_step_settled.
+Print Assumptions coord_apply_settled.
+Print Assumptions coord_unrecorded_no_change.
+Print Assumptions impl_records_eq.
+Print Assumptions malformed_request_no_effect.
+Print Assumptions protocol_unknown_client_ignored.
+Print Assumptions protocol_integers_bounded.
+Print Assumptions protocol_read_headers_exact.
+Print Assumptions journal_handle_answers.
+Print Assumptions journal_handle_changes.

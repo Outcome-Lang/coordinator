@@ -486,6 +486,68 @@ class CoordinatorHTTP(unittest.TestCase):
         self.start_coordinator(extra=("--accept-clock",))
         self.assertEqual(self.reserve(self.child(key="after-clock"), key="ok")[0], 200)
 
+    def test_queries_and_repeats_are_not_journaled(self):
+        token = self.child()
+        status, held = self.reserve(token, key="held")
+        self.assertEqual(status, 200)
+        status, done = self.reserve(token, key="done")
+        self.assertEqual(status, 200)
+        self.assertEqual(self.finish(done["reservation"], key="commit")[0], 200)
+        self.assertEqual(self.request("/v1/revoke", dict(request_id="cut", token=token), "owner-a")[0], 200)
+        before = self.journal("SELECT sequence, method, path, body FROM coord_events")
+        self.assertEqual(len(before), 5)
+        for n in range(10):
+            looked = self.finish(held["reservation"], key="look-%d" % n, route="status")
+            self.assertEqual((looked[0], looked[1]["status"]), (200, "released"), looked)
+            again = self.finish(done["reservation"], key="commit-%d" % n)
+            self.assertEqual((again[0], again[1]["status"]), (200, "committed"), again)
+            cut = self.request("/v1/revoke", dict(request_id="cut-%d" % n, token=token), "owner-a")
+            self.assertEqual(cut[0], 200, cut)
+        self.assertEqual(self.journal("SELECT sequence, method, path, body FROM coord_events"), before)
+        self.assertEqual(self.reserve(token, key="after")[0], 403)
+
+    def test_only_the_headers_that_decide_are_journaled(self):
+        token = self.child()
+        filler = tuple(("X-Filler-%d" % n, "f" * 1000) for n in range(20))
+        body = json.dumps(dict(request_id="r", audience="coordinator", scope="append",
+                               resource=RESOURCE, amount=1))
+        self.assertEqual(self.request("/v1/reserve", token=token, raw=body, extra_headers=filler)[0], 200)
+        names = {name.lower() for name, in self.journal(
+            "SELECT name FROM coord_headers WHERE event = (SELECT MAX(rowid) FROM coord_events)")}
+        self.assertEqual(names, {"authorization", "content-type", "content-length", "x-outcome-grant"})
+        self.assertEqual(self.request("/v1/reserve", token=token, raw=body)[0], 200)
+
+    def test_journal_of_the_first_release_still_replays(self):
+        # written by olcoord before status queries, repeats and unread headers
+        # were left out of the journal
+        old = Path(__file__).resolve().parent / "first_journal"
+        self.coordinator.terminate()
+        self.coordinator.wait(timeout=5)
+        self.config_file, self.database = old / "genesis.json", self.directory / "old.sqlite"
+        with contextlib.closing(sqlite3.connect(self.database)) as db, db:
+            db.executescript((old / "journal.sql").read_text(encoding="utf-8"))
+        self.start_coordinator()
+        expected = json.loads((old / "answers.json").read_text(encoding="utf-8"))
+        self.assertGreater(len(expected), 5)
+        for request in expected:
+            with self.subTest(request=request["body"]):
+                self.assertEqual(self.request(request["path"], request["body"], request["authorization"],
+                                              request.get("grant"))[0:2],
+                                 (request["status"], request["answer"]))
+
+    def test_long_numbers_are_refused_at_once(self):
+        token = self.child()
+        fields = '{"request_id":"n","audience":"coordinator","scope":"append","resource":"%s","amount":%%s}' % RESOURCE
+        long = fields % ("9" * 60000)
+        for principal, expected in ((None, 401), ("Bearer wrong", 401), ("client-a", 400)):
+            with self.subTest(expected=expected):
+                started = time.monotonic()
+                self.assertEqual(self.request("/v1/reserve", token=token, raw=long, principal=principal)[0], expected)
+                self.assertLess(time.monotonic() - started, 1, "the digits of a refused number were read")
+        self.assertEqual(self.request("/v1/reserve", token=token, raw=fields % ("9" * 65))[0], 400)
+        self.assertEqual(self.request("/v1/reserve", token=token, raw=fields % ("9" * 64))[0], 403)
+        self.assertEqual(self.request("/v1/reserve", token=token, raw=fields % "1")[0], 200)
+
     @unittest.skipUnless(OL, "supply OL_EXE to run the real sandbox client integration")
     def test_two_real_sandboxed_ol_programs(self):
         tokens = {"a": self.child(), "b": self.child("client-b")}

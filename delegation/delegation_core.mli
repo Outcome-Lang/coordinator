@@ -65,6 +65,8 @@ module Pos :
 
   val mul : Big_int_Z.big_int -> Big_int_Z.big_int -> Big_int_Z.big_int
 
+  val iter : ('a1 -> 'a1) -> 'a1 -> Big_int_Z.big_int -> 'a1
+
   val compare_cont :
     comparison -> Big_int_Z.big_int -> Big_int_Z.big_int -> comparison
 
@@ -123,6 +125,10 @@ module Z :
 
   val mul : Big_int_Z.big_int -> Big_int_Z.big_int -> Big_int_Z.big_int
 
+  val pow_pos : Big_int_Z.big_int -> Big_int_Z.big_int -> Big_int_Z.big_int
+
+  val pow : Big_int_Z.big_int -> Big_int_Z.big_int -> Big_int_Z.big_int
+
   val compare : Big_int_Z.big_int -> Big_int_Z.big_int -> comparison
 
   val leb : Big_int_Z.big_int -> Big_int_Z.big_int -> bool
@@ -150,6 +156,8 @@ module Z :
   val modulo : Big_int_Z.big_int -> Big_int_Z.big_int -> Big_int_Z.big_int
 
   val succ : Big_int_Z.big_int -> Big_int_Z.big_int
+
+  val abs : Big_int_Z.big_int -> Big_int_Z.big_int
 
   val eq_dec : Big_int_Z.big_int -> Big_int_Z.big_int -> bool
  end
@@ -361,6 +369,8 @@ val coord_exchange_gate :
 val coord_step :
   Big_int_Z.big_int -> string -> string -> coord_command -> coord_state ->
   coord_state * coord_response
+
+val coord_records : coord_command -> coord_state -> bool
 
 val coord_apply :
   Big_int_Z.big_int -> string -> string -> string -> coord_command ->
@@ -2322,6 +2332,8 @@ val impl_step :
   Big_int_Z.big_int -> string -> string -> coord_command -> coord_impl ->
   coord_impl * coord_response
 
+val impl_records : coord_command -> coord_impl -> bool
+
 val impl_apply :
   Big_int_Z.big_int -> string -> string -> string -> coord_command ->
   coord_impl -> coord_impl * coord_response
@@ -2533,6 +2545,12 @@ val only_keys : string list -> (string * 'a1) list -> bool
 val strict_fields :
   (string * ty) list -> (string * json) list -> value list option
 
+val max_integer_digits : Big_int_Z.big_int
+
+val digit_char0 : char -> bool
+
+val short_numbers : char list -> bool -> bool -> Big_int_Z.big_int -> bool
+
 val strict_json : (string * ty) list -> string -> value list option
 
 val header_matches :
@@ -2592,6 +2610,12 @@ val short_reference : string -> bool
 
 val refs_bounded : (string * coord_command) -> bool
 
+val integer_limit : Big_int_Z.big_int
+
+val short_integer : Big_int_Z.big_int -> bool
+
+val integers_bounded : (string * coord_command) -> bool
+
 val protocol_decode :
   string -> string -> (string * string) list -> string ->
   (string * (string * coord_command)) option
@@ -2614,8 +2638,12 @@ val protocol_response : string -> coord_response -> Big_int_Z.big_int * string
 
 val protocol_headers : Big_int_Z.big_int -> (string * string) list
 
+val protocol_known_client :
+  (string * string) list -> coord_credential list -> bool
+
 val protocol_reject :
-  string -> (string * string) list -> Big_int_Z.big_int * string
+  string -> (string * string) list -> coord_credential list ->
+  Big_int_Z.big_int * string
 
 val protocol_apply :
   Big_int_Z.big_int -> string -> string -> string -> (string * string) list
@@ -2648,6 +2676,11 @@ val protocol_init_impl : Big_int_Z.big_int -> string -> coord_impl option
 val protocol_apply_impl :
   Big_int_Z.big_int -> string -> string -> string -> (string * string) list
   -> string -> coord_impl -> coord_impl * (Big_int_Z.big_int * string)
+
+val header_read : string -> string -> bool
+
+val protocol_read_headers :
+  string -> (string * string) list -> (string * string) list
 
 val journal_config_matches : string -> string -> bool
 

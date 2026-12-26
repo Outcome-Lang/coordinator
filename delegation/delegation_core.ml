@@ -270,6 +270,18 @@ module Pos =
       (fun _ -> y)
       x
 
+  (** val iter : ('a1 -> 'a1) -> 'a1 -> Big_int_Z.big_int -> 'a1 **)
+
+  let rec iter f x n0 =
+    (fun f2p1 f2p f1 p ->
+  if Big_int_Z.le_big_int p Big_int_Z.unit_big_int then f1 () else
+  let (q,r) = Big_int_Z.quomod_big_int p (Big_int_Z.big_int_of_int 2) in
+  if Big_int_Z.eq_big_int r Big_int_Z.zero_big_int then f2p q else f2p1 q)
+      (fun n' -> f (iter f (iter f x n') n'))
+      (fun n' -> iter f (iter f x n') n')
+      (fun _ -> f x)
+      n0
+
   (** val compare_cont :
       comparison -> Big_int_Z.big_int -> Big_int_Z.big_int -> comparison **)
 
@@ -599,6 +611,24 @@ module Z =
 
   let mul = Big_int_Z.mult_big_int
 
+  (** val pow_pos :
+      Big_int_Z.big_int -> Big_int_Z.big_int -> Big_int_Z.big_int **)
+
+  let pow_pos z0 =
+    Pos.iter (mul z0) Big_int_Z.unit_big_int
+
+  (** val pow :
+      Big_int_Z.big_int -> Big_int_Z.big_int -> Big_int_Z.big_int **)
+
+  let pow x y =
+    (fun fO fp fn z -> let s = Big_int_Z.sign_big_int z in
+  if s = 0 then fO () else if s > 0 then fp z
+  else fn (Big_int_Z.minus_big_int z))
+      (fun _ -> Big_int_Z.unit_big_int)
+      (fun p -> pow_pos x p)
+      (fun _ -> Big_int_Z.zero_big_int)
+      y
+
   (** val compare : Big_int_Z.big_int -> Big_int_Z.big_int -> comparison **)
 
   let compare = (fun x y -> let s = Big_int_Z.compare_big_int x y in
@@ -712,6 +742,10 @@ module Z =
   (** val succ : Big_int_Z.big_int -> Big_int_Z.big_int **)
 
   let succ = Big_int_Z.succ_big_int
+
+  (** val abs : Big_int_Z.big_int -> Big_int_Z.big_int **)
+
+  let abs = Big_int_Z.abs_big_int
 
   (** val eq_dec : Big_int_Z.big_int -> Big_int_Z.big_int -> bool **)
 
@@ -1598,6 +1632,22 @@ let coord_step now entropy principal cmd s =
        else (s, (coord_error "invalid_reservation"))
      | None -> (s, (coord_error "invalid_reservation")))
 
+(** val coord_records : coord_command -> coord_state -> bool **)
+
+let coord_records cmd s =
+  match cmd with
+  | CmdCommit id ->
+    (match coord_lookup_reservation id s.coord_reservations with
+     | Some r -> coord_pending r
+     | None -> false)
+  | CmdRelease id ->
+    (match coord_lookup_reservation id s.coord_reservations with
+     | Some r -> coord_pending r
+     | None -> false)
+  | CmdRevoke token -> negb (memberb token s.coord_revoked)
+  | CmdStatus _ -> false
+  | _ -> true
+
 (** val coord_apply :
     Big_int_Z.big_int -> string -> string -> string -> coord_command ->
     coord_state -> coord_state * coord_response **)
@@ -1615,7 +1665,7 @@ let coord_apply now entropy credential request_id cmd s =
           | None ->
             let (candidate, answer) = coord_step now entropy principal cmd s
             in
-            if answer.response_ok
+            if (&&) answer.response_ok (coord_records cmd s)
             then ((coord_with_receipt candidate { receipt_principal =
                     principal; receipt_key = request_id; receipt_command =
                     cmd; receipt_response = answer }),
@@ -2882,6 +2932,22 @@ let impl_step now entropy principal cmd i =
        else (i, (coord_error "invalid_reservation"))
      | None -> (i, (coord_error "invalid_reservation")))
 
+(** val impl_records : coord_command -> coord_impl -> bool **)
+
+let impl_records cmd i =
+  match cmd with
+  | CmdCommit id ->
+    (match SM.find id i.ci_res with
+     | Some r -> coord_pending r
+     | None -> false)
+  | CmdRelease id ->
+    (match SM.find id i.ci_res with
+     | Some r -> coord_pending r
+     | None -> false)
+  | CmdRevoke token -> negb (SM.mem token i.ci_revoked_map)
+  | CmdStatus _ -> false
+  | _ -> true
+
 (** val impl_apply :
     Big_int_Z.big_int -> string -> string -> string -> coord_command ->
     coord_impl -> coord_impl * coord_response **)
@@ -2898,7 +2964,7 @@ let impl_apply now entropy credential request_id cmd i =
             else (i, (coord_error "idempotency_conflict"))
           | None ->
             let (candidate, answer) = impl_step now entropy principal cmd i in
-            if answer.response_ok
+            if (&&) answer.response_ok (impl_records cmd i)
             then ((impl_with_receipt candidate { receipt_principal =
                     principal; receipt_key = request_id; receipt_command =
                     cmd; receipt_response = answer }),
@@ -4879,10 +4945,54 @@ let only_keys names kvs =
 let strict_fields fs kvs =
   if only_keys (map fst fs) kvs then json_fields fs kvs else None
 
+(** val max_integer_digits : Big_int_Z.big_int **)
+
+let max_integer_digits =
+  (Big_int_Z.mult_int_big_int 2 (Big_int_Z.mult_int_big_int 2
+    (Big_int_Z.mult_int_big_int 2 (Big_int_Z.mult_int_big_int 2
+    (Big_int_Z.mult_int_big_int 2 (Big_int_Z.mult_int_big_int 2
+    Big_int_Z.unit_big_int))))))
+
+(** val digit_char0 : char -> bool **)
+
+let digit_char0 c =
+  let n0 = nat_of_ascii c in
+  (&&)
+    (Nat.leb (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+      (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+      (S (S (S O)))))))))))))))))))))))))))))))))))))))))))))))) n0)
+    (Nat.leb n0 (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+      (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+      (S (S (S (S (S (S (S (S (S (S (S (S (S
+      O))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+
+(** val short_numbers :
+    char list -> bool -> bool -> Big_int_Z.big_int -> bool **)
+
+let rec short_numbers cs quoted escaped run =
+  match cs with
+  | [] -> true
+  | c :: rest ->
+    if quoted
+    then if escaped
+         then short_numbers rest true false Big_int_Z.zero_big_int
+         else if (=) c '\\'
+              then short_numbers rest true true Big_int_Z.zero_big_int
+              else short_numbers rest (negb ((=) c '"')) false
+                     Big_int_Z.zero_big_int
+    else if digit_char0 c
+         then if Z.ltb run max_integer_digits
+              then short_numbers rest false false (Z.succ run)
+              else false
+         else short_numbers rest ((=) c '"') false Big_int_Z.zero_big_int
+
 (** val strict_json : (string * ty) list -> string -> value list option **)
 
 let strict_json fs body =
-  if utf8_valid body
+  if (&&) (utf8_valid body)
+       (short_numbers
+         ((fun s -> List.init (String.length s) (fun i -> s.[i])) body) false
+         false Big_int_Z.zero_big_int)
   then (match jparse body with
         | Some j ->
           (match j with
@@ -5261,18 +5371,20 @@ let form_one name ps =
 (** val form_number : string -> Big_int_Z.big_int option **)
 
 let form_number s =
-  match decode (("n", (TInt :: [])) :: []) ((^) "n " s) with
-  | Some p ->
-    let (_, l0) = p in
-    (match l0 with
-     | [] -> None
-     | v :: l1 ->
-       (match v with
-        | VInt n0 -> (match l1 with
-                      | [] -> Some n0
-                      | _ :: _ -> None)
-        | _ -> None))
-  | None -> None
+  if Z.leb (byte_count s) (Z.succ max_integer_digits)
+  then (match decode (("n", (TInt :: [])) :: []) ((^) "n " s) with
+        | Some p ->
+          let (_, l0) = p in
+          (match l0 with
+           | [] -> None
+           | v :: l1 ->
+             (match v with
+              | VInt n0 -> (match l1 with
+                            | [] -> Some n0
+                            | _ :: _ -> None)
+              | _ -> None))
+        | None -> None)
+  else None
 
 (** val form_value : ty -> string -> value option **)
 
@@ -5502,6 +5614,30 @@ let refs_bounded = function
      | CmdRevoke t0 -> short_reference t0
      | CmdStatus r -> short_reference r)
 
+(** val integer_limit : Big_int_Z.big_int **)
+
+let integer_limit =
+  Z.pow (Big_int_Z.mult_int_big_int 2
+    ((fun x -> Big_int_Z.succ_big_int (Big_int_Z.mult_int_big_int 2 x))
+    (Big_int_Z.mult_int_big_int 2 Big_int_Z.unit_big_int))) max_integer_digits
+
+(** val short_integer : Big_int_Z.big_int -> bool **)
+
+let short_integer z0 =
+  Z.ltb (Z.abs z0) integer_limit
+
+(** val integers_bounded : (string * coord_command) -> bool **)
+
+let integers_bounded rc =
+  match snd rc with
+  | CmdExchange (_, _, _, _, _, expires, depth, budget, uses) ->
+    (&&)
+      ((&&) ((&&) (short_integer expires) (short_integer depth))
+        (short_integer budget))
+      (short_integer uses)
+  | CmdReserve (_, _, _, _, amount) -> short_integer amount
+  | _ -> true
+
 (** val protocol_decode :
     string -> string -> (string * string) list -> string ->
     (string * (string * coord_command)) option **)
@@ -5534,7 +5670,9 @@ let protocol_decode meth path hs body =
                   in
                   (match decoded with
                    | Some rc ->
-                     if refs_bounded rc then Some (credential, rc) else None
+                     if (&&) (refs_bounded rc) (integers_bounded rc)
+                     then Some (credential, rc)
+                     else None
                    | None -> None)
                 | None -> None)
              | None -> None)
@@ -5670,32 +5808,59 @@ let protocol_headers status =
      then ("WWW-Authenticate", "Bearer realm=\"ol-coordinator\"") :: []
      else [])
 
-(** val protocol_reject :
-    string -> (string * string) list -> Big_int_Z.big_int * string **)
+(** val protocol_known_client :
+    (string * string) list -> coord_credential list -> bool **)
 
-let protocol_reject path hs =
+let protocol_known_client hs cs =
+  match single_header "authorization" hs with
+  | Some credential ->
+    (match coord_authenticate credential cs with
+     | Some _ -> true
+     | None -> false)
+  | None -> false
+
+(** val protocol_reject :
+    string -> (string * string) list -> coord_credential list ->
+    Big_int_Z.big_int * string **)
+
+let protocol_reject path hs cs =
   match header_matches "authorization" hs with
   | [] -> protocol_response path (coord_error "invalid_client")
-  | _ :: _ ->
-    ((Big_int_Z.mult_int_big_int 2 (Big_int_Z.mult_int_big_int 2
-      (Big_int_Z.mult_int_big_int 2 (Big_int_Z.mult_int_big_int 2
-      ((fun x -> Big_int_Z.succ_big_int (Big_int_Z.mult_int_big_int 2 x))
-      (Big_int_Z.mult_int_big_int 2 (Big_int_Z.mult_int_big_int 2
-      ((fun x -> Big_int_Z.succ_big_int (Big_int_Z.mult_int_big_int 2 x))
-      Big_int_Z.unit_big_int)))))))), protocol_error)
+  | p :: l0 ->
+    let (_, credential) = p in
+    (match l0 with
+     | [] ->
+       (match coord_authenticate credential cs with
+        | Some _ ->
+          ((Big_int_Z.mult_int_big_int 2 (Big_int_Z.mult_int_big_int 2
+            (Big_int_Z.mult_int_big_int 2 (Big_int_Z.mult_int_big_int 2
+            ((fun x -> Big_int_Z.succ_big_int (Big_int_Z.mult_int_big_int 2 x))
+            (Big_int_Z.mult_int_big_int 2 (Big_int_Z.mult_int_big_int 2
+            ((fun x -> Big_int_Z.succ_big_int (Big_int_Z.mult_int_big_int 2 x))
+            Big_int_Z.unit_big_int)))))))), protocol_error)
+        | None -> protocol_response path (coord_error "invalid_client"))
+     | _ :: _ ->
+       ((Big_int_Z.mult_int_big_int 2 (Big_int_Z.mult_int_big_int 2
+         (Big_int_Z.mult_int_big_int 2 (Big_int_Z.mult_int_big_int 2
+         ((fun x -> Big_int_Z.succ_big_int (Big_int_Z.mult_int_big_int 2 x))
+         (Big_int_Z.mult_int_big_int 2 (Big_int_Z.mult_int_big_int 2
+         ((fun x -> Big_int_Z.succ_big_int (Big_int_Z.mult_int_big_int 2 x))
+         Big_int_Z.unit_big_int)))))))), protocol_error))
 
 (** val protocol_apply :
     Big_int_Z.big_int -> string -> string -> string -> (string * string) list
     -> string -> coord_state -> coord_state * (Big_int_Z.big_int * string) **)
 
 let protocol_apply now entropy meth path hs body s =
-  match protocol_decode meth path hs body with
-  | Some p ->
-    let (credential, p0) = p in
-    let (rid, cmd) = p0 in
-    let (s', r) = coord_apply now entropy credential rid cmd s in
-    (s', (protocol_response path r))
-  | None -> (s, (protocol_reject path hs))
+  if protocol_known_client hs s.coord_credentials
+  then (match protocol_decode meth path hs body with
+        | Some p ->
+          let (credential, p0) = p in
+          let (rid, cmd) = p0 in
+          let (s', r) = coord_apply now entropy credential rid cmd s in
+          (s', (protocol_response path r))
+        | None -> (s, (protocol_reject path hs s.coord_credentials)))
+  else (s, (protocol_reject path hs s.coord_credentials))
 
 (** val credential_fields : (string * ty) list **)
 
@@ -5969,13 +6134,30 @@ let protocol_init_impl now body =
     -> string -> coord_impl -> coord_impl * (Big_int_Z.big_int * string) **)
 
 let protocol_apply_impl now entropy meth path hs body i =
-  match protocol_decode meth path hs body with
-  | Some p ->
-    let (credential, p0) = p in
-    let (rid, cmd) = p0 in
-    let (i', r) = impl_apply now entropy credential rid cmd i in
-    (i', (protocol_response path r))
-  | None -> (i, (protocol_reject path hs))
+  if protocol_known_client hs i.ci_credentials
+  then (match protocol_decode meth path hs body with
+        | Some p ->
+          let (credential, p0) = p in
+          let (rid, cmd) = p0 in
+          let (i', r) = impl_apply now entropy credential rid cmd i in
+          (i', (protocol_response path r))
+        | None -> (i, (protocol_reject path hs i.ci_credentials)))
+  else (i, (protocol_reject path hs i.ci_credentials))
+
+(** val header_read : string -> string -> bool **)
+
+let header_read path name =
+  (||)
+    (key_allowed
+      ("authorization" :: ("content-type" :: ("content-length" :: ("transfer-encoding" :: []))))
+      name)
+    ((&&) ((=) name "x-outcome-grant") ((=) path "/v1/reserve"))
+
+(** val protocol_read_headers :
+    string -> (string * string) list -> (string * string) list **)
+
+let protocol_read_headers path hs =
+  filter (fun kv -> header_read path (lower (fst kv))) hs
 
 (** val journal_config_matches : string -> string -> bool **)
 
@@ -6011,13 +6193,14 @@ let journal_raise_time s t0 =
 
 let journal_prepare s now entropy meth path headers body =
   let effective_now = Z.max s.js_time now in
+  let read = protocol_read_headers path headers in
   let (next, p) =
-    protocol_apply_impl effective_now entropy meth path headers body s.js_core
+    protocol_apply_impl effective_now entropy meth path read body s.js_core
   in
   let (status, response) = p in
   ({ je_sequence = (Z.add s.js_sequence Big_int_Z.unit_big_int); je_time =
   effective_now; je_entropy = entropy; je_method = meth; je_path = path;
-  je_headers = headers; je_body = body; je_status = status; je_response =
+  je_headers = read; je_body = body; je_status = status; je_response =
   response }, { js_sequence = (Z.add s.js_sequence Big_int_Z.unit_big_int);
   js_time = effective_now; js_core = next })
 
@@ -6055,13 +6238,13 @@ let journal_records core meth path headers body =
   match protocol_decode meth path headers body with
   | Some p ->
     let (credential, p0) = p in
-    let (rid, _) = p0 in
+    let (rid, cmd) = p0 in
     (match coord_authenticate credential core.ci_credentials with
      | Some principal ->
        (&&) (negb ((=) rid ""))
          (match PM.find (principal, rid) core.ci_receipt_map with
           | Some _ -> false
-          | None -> true)
+          | None -> impl_records cmd core)
      | None -> false)
   | None -> false
 
@@ -6072,13 +6255,14 @@ let journal_records core meth path headers body =
 
 let journal_handle s now entropy meth path headers body =
   let (e, next) = journal_prepare s now entropy meth path headers body in
-  if (&&) (journal_records s.js_core meth path headers body)
+  if (&&)
        (Z.eqb e.je_status (Big_int_Z.mult_int_big_int 2
          (Big_int_Z.mult_int_big_int 2 (Big_int_Z.mult_int_big_int 2
          ((fun x -> Big_int_Z.succ_big_int (Big_int_Z.mult_int_big_int 2 x))
          (Big_int_Z.mult_int_big_int 2 (Big_int_Z.mult_int_big_int 2
          ((fun x -> Big_int_Z.succ_big_int (Big_int_Z.mult_int_big_int 2 x))
          Big_int_Z.unit_big_int))))))))
+       (journal_records s.js_core meth path headers body)
   then (((Some e), next), (e.je_status, e.je_response))
   else ((None, { js_sequence = s.js_sequence; js_time = next.js_time;
          js_core = s.js_core }), (e.je_status, e.je_response))

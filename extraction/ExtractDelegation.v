@@ -17,5 +17,6 @@ Extraction "delegation/delegation_core.ml"
   coord_budget_used coord_uses_used coord_validb coord_authenticate
   impl_init impl_apply impl_abs
   protocol_init protocol_apply protocol_init_impl protocol_apply_impl protocol_headers
+  protocol_known_client protocol_decode
   journal_config_matches journal_start journal_raise_time journal_prepare journal_accept
   journal_replay journal_handle.

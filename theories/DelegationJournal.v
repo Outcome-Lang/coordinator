@@ -50,11 +50,12 @@ Definition journal_prepare (s : journal_state) (now : Z)
     (entropy meth path : string) (headers : list (string * string))
     (body : string) : journal_event * journal_state :=
   let effective_now := Z.max (js_time s) now in
+  let read := protocol_read_headers path headers in
   let '(next, (status, response)) :=
-    protocol_apply_impl effective_now entropy meth path headers body (js_core s) in
+    protocol_apply_impl effective_now entropy meth path read body (js_core s) in
   ({| je_sequence := js_sequence s + 1; je_time := effective_now;
       je_entropy := entropy; je_method := meth; je_path := path;
-      je_headers := headers; je_body := body;
+      je_headers := read; je_body := body;
       je_status := status; je_response := response |},
    {| js_sequence := js_sequence s + 1; js_time := effective_now; js_core := next |}).
 
@@ -85,9 +86,9 @@ Theorem journal_prepare_replays : forall s now entropy meth path headers body e 
   journal_accept s e = Some next.
 Proof.
   intros s now entropy meth path headers body e next H.
-  unfold journal_prepare in H.
-  destruct (protocol_apply_impl (Z.max (js_time s) now) entropy meth path headers body (js_core s))
-    as [core [status response]] eqn:E.
+  unfold journal_prepare in H. cbv zeta in H.
+  destruct (protocol_apply_impl (Z.max (js_time s) now) entropy meth path
+    (protocol_read_headers path headers) body (js_core s)) as [core [status response]] eqn:E.
   inversion H; subst; clear H. unfold journal_accept; simpl.
   rewrite Z.eqb_refl; simpl.
   assert (T : (js_time s <=? Z.max (js_time s) now) = true).
@@ -185,6 +186,7 @@ Lemma protocol_spec_invariant : forall (P : coord_state -> Prop),
 Proof.
   intros P Preserve now entropy meth path headers body s H.
   unfold protocol_apply.
+  destruct (protocol_known_client headers (coord_credentials s)); [|exact H].
   destruct (protocol_decode meth path headers body) as [[credential [key cmd]]|];
     [|exact H].
   specialize (Preserve now entropy credential key cmd s H).
@@ -230,6 +232,7 @@ Theorem journal_service_safety : forall now config initial t events next,
   protocol_init_impl now config = Some initial ->
   journal_replay (journal_start initial t) events = Some next ->
   ImplInv (js_core next) /\ CoordValid (impl_abs (js_core next)) /\
+  RevokedSettled (impl_abs (js_core next)) /\
   exists credentials edges roots,
     decode_config now config = Some (credentials, edges, roots) /\
     CoordProvenance roots (impl_abs (js_core next)).
@@ -241,7 +244,10 @@ Proof.
   destruct (journal_replay_invariant CoordValid coord_apply_preserves events
     (journal_start initial t) next Inv) as [I V]; [cbn [js_core journal_start]; rewrite Abs;
       eapply coord_init_valid; eauto|exact Replay|].
-  split; [exact I|]. split; [exact V|].
+  split; [exact I|]. split; [exact V|]. split.
+  { destruct (journal_replay_invariant RevokedSettled coord_apply_settled events
+      (journal_start initial t) next Inv) as [_ St]; [cbn [js_core journal_start]; rewrite Abs;
+        eapply coord_init_settled; eauto|exact Replay|exact St]. }
   exists credentials, edges, roots. split; [exact Decoded|].
   destruct (journal_replay_invariant (CoordProvenance roots) (coord_apply_provenance roots)
     events (journal_start initial t) next Inv) as [_ Pv]; [cbn [js_core journal_start]; rewrite Abs;
@@ -250,21 +256,24 @@ Qed.
 
 (** ** Which requests are journaled
 
-    Only a fresh, authenticated request that succeeds changes the authority
-    state. Everything else (undecodable or unauthenticated requests, exact
-    retries, conflicts and denials) leaves the core state unchanged, so it is
-    answered without a journal entry. Unauthenticated callers therefore cannot
-    grow the durable journal, and replay stays proportional to real operations. *)
+    Only a fresh, authenticated request that succeeds and changes something
+    ([coord_records]) changes the authority state. Everything else
+    (undecodable or unauthenticated requests, exact retries, conflicts,
+    denials, status queries, and repeats of a finished commit, release or
+    revocation) leaves the core state unchanged, so it is answered without a
+    journal entry. Neither unauthenticated callers nor repeated queries can
+    therefore grow the durable journal, and replay stays proportional to real
+    operations. *)
 
 Definition journal_records (core : coord_impl) (meth path : string)
     (headers : list (string * string)) (body : string) : bool :=
   match protocol_decode meth path headers body with
-  | Some (credential, (rid, _)) =>
+  | Some (credential, (rid, cmd)) =>
       match coord_authenticate credential (ci_credentials core) with
       | Some principal =>
           negb (String.eqb rid "") &&
           match PM.find (principal, rid) (ci_receipt_map core) with
-          | None => true
+          | None => impl_records cmd core
           | Some _ => false
           end
       | None => false
@@ -286,6 +295,7 @@ Theorem protocol_apply_unchanged : forall t entropy meth path headers body core,
 Proof.
   intros t entropy meth path headers body core H. unfold protocol_apply_impl in *.
   unfold journal_records in H.
+  destruct (protocol_known_client headers (ci_credentials core)); [|reflexivity].
   destruct (protocol_decode meth path headers body) as [[credential [rid cmd]]|]; [|reflexivity].
   destruct H as [H|H].
   - unfold impl_apply. revert H.
@@ -294,7 +304,9 @@ Proof.
     destruct (String.eqb rid ""); [reflexivity|].
     destruct (PM.find (principal, rid) (ci_receipt_map core)) as [rc|].
     + destruct (coord_command_eq_dec cmd (receipt_command rc)); reflexivity.
-    + simpl; discriminate.
+    + cbn [negb andb]. intros N. rewrite N.
+      destruct (impl_step t entropy principal cmd core) as [c a].
+      rewrite andb_false_r. reflexivity.
   - destruct (impl_apply t entropy credential rid cmd core) as [next r] eqn:A.
     simpl in H |- *. apply protocol_status_ok in H.
     pose proof (impl_apply_failure_no_change t entropy credential rid cmd core) as F.
@@ -305,7 +317,7 @@ Definition journal_handle (s : journal_state) (now : Z) (entropy meth path : str
     (headers : list (string * string)) (body : string)
     : option journal_event * journal_state * (Z * string) :=
   let '(e, next) := journal_prepare s now entropy meth path headers body in
-  if journal_records (js_core s) meth path headers body && Z.eqb (je_status e) 200
+  if Z.eqb (je_status e) 200 && journal_records (js_core s) meth path headers body
   then (Some e, next, (je_status e, je_response e))
   else (None, {| js_sequence := js_sequence s; js_time := js_time next; js_core := js_core s |},
         (je_status e, je_response e)).
@@ -317,7 +329,7 @@ Theorem journal_handle_recorded : forall s now entropy meth path headers body e 
 Proof.
   intros s now entropy meth path headers body e next reply H. unfold journal_handle in H.
   destruct (journal_prepare s now entropy meth path headers body) as [e0 n0] eqn:P.
-  destruct (_ && Z.eqb (je_status e0) 200); inversion H; subst; auto.
+  destruct (Z.eqb (je_status e0) 200 && _); inversion H; subst; auto.
 Qed.
 
 Theorem journal_handle_unrecorded : forall s now entropy meth path headers body next reply,
@@ -327,20 +339,52 @@ Theorem journal_handle_unrecorded : forall s now entropy meth path headers body 
   protocol_apply_impl (js_time next) entropy meth path headers body (js_core s) = (js_core s, reply).
 Proof.
   intros s now entropy meth path headers body next reply H. unfold journal_handle in H.
-  unfold journal_prepare in H.
+  unfold journal_prepare in H. cbv zeta in H. rewrite protocol_read_headers_exact in H.
   destruct (protocol_apply_impl (Z.max (js_time s) now) entropy meth path headers body (js_core s))
     as [core [status response]] eqn:P.
   cbn [je_status je_response js_time] in H.
-  destruct (journal_records (js_core s) meth path headers body && Z.eqb status 200) eqn:R;
+  destruct (Z.eqb status 200 && journal_records (js_core s) meth path headers body) eqn:R;
     inversion H; subst; clear H.
   cbn [js_core js_sequence js_time]. split; [reflexivity|]. split; [reflexivity|].
   split; [reflexivity|].
   assert (U : core = js_core s).
   { pose proof (protocol_apply_unchanged (Z.max (js_time s) now) entropy meth path headers body
       (js_core s)) as Un. rewrite P in Un. apply Un.
-    apply andb_false_iff in R as [R|R]; [left; exact R|right; simpl].
+    apply andb_false_iff in R as [R|R]; [right; simpl|left; exact R].
     intro E; rewrite E in R; discriminate. }
   rewrite P, U; reflexivity.
+Qed.
+
+(** What is journaled is what the wire answered: the recorded event and its
+    reply are those of the request as the client sent it, all headers included. *)
+Theorem journal_handle_answers : forall s now entropy meth path headers body oe next reply,
+  journal_handle s now entropy meth path headers body = (oe, next, reply) ->
+  protocol_apply_impl (Z.max (js_time s) now) entropy meth path headers body (js_core s) =
+    (js_core next, reply).
+Proof.
+  intros s now entropy meth path headers body oe next reply H. destruct oe as [e|].
+  - apply journal_handle_recorded in H as [P ->].
+    unfold journal_prepare in P. cbv zeta in P. rewrite protocol_read_headers_exact in P.
+    destruct (protocol_apply_impl (Z.max (js_time s) now) entropy meth path headers body (js_core s))
+      as [core [status response]]. inversion P; subst. reflexivity.
+  - apply journal_handle_unrecorded in H as [C [_ [T A]]]. rewrite <- T, C. exact A.
+Qed.
+
+(** An event is written only for a command whose success changes the authority. *)
+Theorem journal_handle_changes : forall s now entropy meth path headers body e next reply,
+  journal_handle s now entropy meth path headers body = (Some e, next, reply) ->
+  exists credential rid cmd, protocol_decode meth path headers body = Some (credential, (rid, cmd)) /\
+    impl_records cmd (js_core s) = true.
+Proof.
+  intros s now entropy meth path headers body e next reply H. unfold journal_handle in H.
+  destruct (journal_prepare s now entropy meth path headers body) as [e0 n0].
+  destruct (Z.eqb (je_status e0) 200 && _) eqn:R; [|discriminate].
+  apply andb_true_iff in R as [_ R]. unfold journal_records in R.
+  destruct (protocol_decode meth path headers body) as [[credential [rid cmd]]|]; [|discriminate].
+  exists credential, rid, cmd. split; [reflexivity|].
+  destruct (coord_authenticate credential (ci_credentials (js_core s))); [|discriminate].
+  apply andb_true_iff in R as [_ R].
+  destruct (PM.find _ _); [discriminate|exact R].
 Qed.
 
 (** The state rebuilt from the persisted events agrees with the live state on
@@ -381,9 +425,9 @@ Proof.
     exists next. split; [|apply journal_related_refl].
     rewrite journal_replay_app, R. simpl.
     assert (T : js_time live <= je_time e).
-    { unfold journal_prepare in P.
-      destruct (protocol_apply_impl (Z.max (js_time live) now) entropy meth path headers body
-        (js_core live)) as [core [status response]].
+    { unfold journal_prepare in P. cbv zeta in P.
+      destruct (protocol_apply_impl (Z.max (js_time live) now) entropy meth path
+        (protocol_read_headers path headers) body (js_core live)) as [core [status response]].
       inversion P; subst; simpl; lia. }
     rewrite (journal_accept_related replayed live e Rel T).
     rewrite (journal_prepare_replays _ _ _ _ _ _ _ _ _ P). reflexivity.
