@@ -1,6 +1,6 @@
 # outcome-lang-coordinator
 
-Verified delegation & authority coordinator (`olcoord`), its Rocq mechanized proofs (`Delegation.v`, `Coordination.v`, `CoordinationImpl.v`, `DelegationJournal.v`, `DelegationProtocol.v`), extracted OCaml core (`delegation/`), and HTTP/SQLite coordinator service extracted from [`outcome-lang`](https://github.com/the-rooster/outcome-lang) at commit `cc5247a`.
+Verified delegation & authority coordinator (`olcoord`), its Rocq mechanized proofs (`Delegation.v`, `Coordination.v`, `CoordinationImpl.v`, `DelegationJournal.v`, `DelegationProtocol.v`), extracted OCaml core (`delegation/`), and HTTP/SQLite coordinator service extracted from [`outcome-lang`](https://github.com/Outcome-Lang/outcome-lang) at commit `cc5247a`.
 
 ## Layout
 

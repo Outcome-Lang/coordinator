@@ -4,5 +4,5 @@
 # The authority core's proofs are over its theories, and the coordinator speaks
 # its compiler's interfaces. To move to a newer one: change the commit, run
 # scripts/verify-delegation.sh, and commit it with the core that regenerates.
-repository=https://github.com/the-rooster/outcome-lang.git
+repository=https://github.com/Outcome-Lang/outcome-lang.git
 commit=d47ea814f6d3fc045ac34b280c8642010985646c
